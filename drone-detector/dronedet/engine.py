@@ -3,8 +3,9 @@ import time
 from collections import deque
 from multiprocessing import shared_memory
 import numpy as np
+from scipy import fft as sfft
 from . import detector as D
-from . import droneid
+from . import droneid, native
 from .params import Params
 
 BLOCK = 0.1       # s
@@ -23,40 +24,57 @@ def picture(raw, skip):
     return (10 * np.log10(m + 1e-12)).astype(np.float32)
 
 
-def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image):
+def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     """everything that can be done on one block alone. x starts with nt samples repeated from the block before."""
     p = pd if isinstance(pd, Params) else Params(pd)
-    bs, im = D.find_bursts(x, fs, p, half, fl)
-    keep, weak, img = [], [], None
-    if im is None:
-        return keep, weak, img
-    T, budget = len(x) / fs, [p.dec_max_per_block]
-    for b in bs:
-        e = b["t"] + b["dur"]
-        if nt and e <= nt / fs - 3 * im[2]:
-            continue                                    # already handled in the previous block
-        if not last and e > T - 3 * im[2] and b["dur"] < CARRY * 0.8:
-            continue                                    # cut off: wait for the next block
-        keep.append(D.analyse(x, fs, fc, b, p, budget))
-    if p.dec_droneid and p.droneid_search:
-        have = [b["t"] for b in keep if any(f.get("type") == "DJI DroneID" for f in b["frames"])]
-        for t, f, z in droneid.search(x, fs, fc, half, p.droneid_search_min):
-            if t < nt / fs - 0.7e-3 or t + 0.7e-3 > T or t < 0 or any(abs(t - h) < 0.4e-3 for h in have):
-                continue
-            a, e = max(0, int((t - 1.2e-4) * fs)), int((t + 7.8e-4) * fs)
-            d, _ = droneid.decode(x[a:e], fs, f, p.turbo_iters, 0.12)
-            if d:
-                have.append(t)
-                keep.append({"t": t, "dur": 6.4e-4, "f": f, "bw": 9e6, "snr": 0., "us": 643., "rho": 0., "ctrl": 0., "ev": p.evidence_cap, "cv": 0., "kind": "drone_id",
-                             "fp": "ocusync", "zc": z, "frames": [d]})
-    if p.deep_scan and p.fp_ocusync:
-        step = int(0.02 * fs)
-        for k in range(nt, len(x) - step + 1, step * 2):    # half the time is enough for a steady signal
-            for f, ev, z, zc in D.deep_scan(x[k:k + step], fs, p, half):
-                if z >= p.deep_min_z and z - zc >= 2.0:
-                    weak.append({"kind": "drone_weak", "t": k / fs, "dur": .02, "f": f, "bw": 9e6, "ev": ev, "snr": 0., "rho": z, "ctrl": zc, "us": 2e4, "frames": []})
-    if want_image:
-        img = picture(im[0], int(nt / fs / im[2]))
+    T, budget, skip = len(x) / fs, [p.dec_max_per_block], nt / fs
+    nf = sfft.next_fast_len(int(round(fs / 58.6e3)))
+    dt = nf / fs
+    hits, img = [], None
+    if len(x) < 8 * nf:
+        return [], [], None
+    if native.lib:
+        if fl is None:
+            fl = D.noise_floor(x, fs, p, half)
+        bs, hits, img = native.process(x, fs, fc, half, nf, p, fl, D.fingerprints(p), skip, want_image, COLS, ROWS, threads, droneid.CHANNELS)
+    else:
+        bs, im = D.find_bursts(x, fs, p, half, fl)
+        if want_image:
+            img = picture(im[0], int(skip / dt))
+        if p.dec_droneid and p.droneid_search:
+            hits += [{"kind": 3, "t": t, "f": f, "rho": z} for t, f, z in droneid.search(x, fs, fc, half, p.droneid_search_min)]
+        if p.deep_scan and p.fp_ocusync:
+            step = int(0.02 * fs)
+            for k in range(nt, len(x) - step + 1, step * 2):    # half the time is enough for a steady signal
+                hits += [{"kind": 2, "t": k / fs, "dur": .02, "f": f, "bw": 9e6, "ev": ev, "rho": z, "ctrl": zc} for f, ev, z, zc in D.deep_scan(x[k:k + step], fs, p, half)
+                         if z >= p.deep_min_z and z - zc >= 1.5]
+
+    def outside(t, dur):
+        """in the repeated part (seen before) or cut off by the end (seen whole next time)"""
+        return (nt and t + dur <= skip - 3 * dt) or (not last and t + dur > T - 3 * dt and dur < CARRY * 0.8)
+    keep = [D.analyse(x, fs, fc, b, p, budget) for b in bs if not outside(b["t"], b["dur"])]
+    drone = [b for b in keep if b["kind"].startswith("drone")]
+    weak = []
+    for h in sorted((h for h in hits if h["kind"] == 1), key=lambda h: -h["ev"]):
+        if outside(h["t"], h["dur"]) or any(abs(b["f"] - h["f"]) < (b["bw"] + h["bw"]) / 2 + 0.7e6 and b["t"] < h["t"] + h["dur"] and h["t"] < b["t"] + b["dur"] for b in drone):
+            continue                                            # the same burst, already found
+        kind = "drone_wifi" if h["fp"].startswith("wifi") else "drone_control" if h["bw"] < 3e6 else "drone_video"
+        b = {**h, "kind": kind, "us": h["dur"] * 1e6, "snr": 10 * np.log10(max(h["rho"], .01) / max(1 - h["rho"], .01)), "cv": 0., "frames": [], "scan": True}
+        drone.append(b)
+        keep.append(b)
+    have = [b["t"] for b in keep if any(f.get("type") == "DJI DroneID" for f in b["frames"])]
+    for h in (h for h in hits if h["kind"] == 3):
+        t = h["t"]
+        if t < skip - 0.7e-3 or t + 0.7e-3 > T or t < 0 or any(abs(t - q) < 0.4e-3 for q in have):
+            continue
+        a, e = max(0, int((t - 1.2e-4) * fs)), int((t + 7.8e-4) * fs)
+        d, _ = droneid.decode(x[a:e], fs, h["f"], p.turbo_iters, 0.12)
+        if d:
+            have.append(t)
+            keep.append({"t": t, "dur": 6.4e-4, "f": h["f"], "bw": 9e6, "snr": 0., "us": 643., "rho": 0., "ctrl": 0., "ev": p.evidence_cap, "cv": 0., "kind": "drone_id",
+                         "fp": "ocusync", "zc": h["rho"], "frames": [d]})
+    for h in (h for h in hits if h["kind"] == 2):
+        weak.append({**h, "kind": "drone_weak", "fp": None, "us": 2e4, "snr": 0., "frames": []})
     return keep, weak, img
 
 
@@ -77,13 +95,15 @@ class _Now:
         return self.v
 
 
-def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_stop=lambda: False, pool=None, workers=1):
+def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_stop=lambda: False, pool=None, workers=1, threads=1):
     """returns summary dict; on_block(info) is called after each block when given. Results don't depend on workers."""
     fs, tr = src.fs, D.Tracker(p)
     a0, a1 = int(start * fs), int((stop or src.duration) * fs)
     W = p.window_ms / 1e3
     live = getattr(src, "live", False)
-    if live:                                          # one decision per pass over the channel plan
+    if live and p.confirm_m == 1:                     # decide after every snapshot, and hold the alarm over two passes of the plan
+        W, tr.hold = src.dwell, 2 * len(src.plan) if p.hold_n else 0
+    elif live:                                        # one decision per pass over the channel plan
         W = max(1, round(W / src.dwell / len(src.plan))) * src.dwell * len(src.plan)
     if (a1 - a0) / fs < 1.5 * W * p.confirm_m:        # clip too short for the M-of-N rule
         tr.m = 1
@@ -134,7 +154,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
                 np.ndarray(x.shape, np.complex64, mem.buf)[:] = x
                 fut = pool.submit(_remote, mem.name, len(x), *a)
             else:
-                fut = _Now(detect_block(x, *a))
+                fut = _Now(detect_block(x, *a, threads))
             jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc))
             while jobs and (len(jobs) > workers + 1 or not mem or (jobs[0][5].done() if mem else True)):
                 finish()

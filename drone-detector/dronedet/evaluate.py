@@ -16,11 +16,12 @@ def wilson(k, n, z=1.96):
 def rule(wins, p, min_score):
     """re-apply the alarm rule at another evidence threshold without re-running the detector"""
     m = 1 if len(wins) < 1.5 * p.confirm_m else p.confirm_m
-    h, out = [], []
+    h, out, since = [], [], 10**9
     for s, n, hit, i, mc, al in wins:
         rule_hit = s >= min_score and n >= p.alarm_min_bursts
         h.append(rule_hit)
-        out.append(bool((i and p.id_alarms) or (mc and p.mac_alarms) or sum(h[-p.confirm_n:]) >= m))
+        since = 0 if (i and p.id_alarms) or (mc and p.mac_alarms) or sum(h[-p.confirm_n:]) >= m else since + 1
+        out.append(since <= p.hold_n)
     return out, m
 
 

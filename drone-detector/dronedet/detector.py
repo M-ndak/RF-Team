@@ -4,7 +4,7 @@ from functools import lru_cache
 import os
 import numpy as np
 from scipy import fft as sfft, ndimage as ndi
-from . import droneid, wifi, ble
+from . import droneid, wifi, ble, native
 from .dsp import extract, spectrum_of
 
 HERE = os.path.dirname(__file__)
@@ -42,12 +42,15 @@ def _fold(p, e, T, w):
 FPS = [("ocusync", "DJI OcuSync", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
        ("lightbridge", "DJI Lightbridge", 10937.5, 1 / 8, 11.2e6, 0.8e6, 12e6),
        ("wifi5", "5 MHz Wi-Fi", 78125., 1 / 4, 5e6, 3.0e6, 5.6e6),
-       ("wifi10", "10 MHz Wi-Fi", 156250., 1 / 4, 10e6, 7.0e6, 9.8e6)]
+       ("wifi10", "10 MHz Wi-Fi", 156250., 1 / 4, 10e6, 7.0e6, 9.8e6),
+       # Mavic 2 control link, measured from recordings: 7 symbols of 69.27 us, one of them sent twice 5 symbols apart.
+       # The impossible bandwidth range keeps it out of the burst test; only the channel scan can use it.
+       ("ocusync2", "DJI OcuSync 2 control", 1e6 / 346.354, 0.2, 1.92e6, 1e9, 2e6)]
 FP_LABEL = {f[0]: f[1] for f in FPS} | {"custom": "Custom pattern"}
 
 
-def fingerprints(p, bw):
-    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and f[5] <= bw <= f[6]]
+def fingerprints(p, bw=None):
+    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "ocusync2": p.fp_ocusync, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and (bw is None or f[5] <= bw <= f[6])]
     if p.custom_scs_khz > 0:
         k = p.custom_scs_khz * 1e3
         l.append(("custom", "Custom pattern", k, p.custom_cp_ratio, k * 1024 if k < 40e3 else k * 64, 0, 1e9))
@@ -126,6 +129,8 @@ def noise_floor(x, fs, p, passband, state=None):
     """noise per frequency from a sample of the block; state remembers the quietest seen in this recording,
     so a busy channel can't hide itself"""
     nf = sfft.next_fast_len(int(round(fs / 58.6e3)))
+    if native.lib:
+        return _remember(native.floor(x, fs, passband, nf, p.noise_pct, NOISE_GAIN(p.noise_pct)), state)
     nt = len(x) // nf
     step = max(3, nt // 260)
     k = np.arange(0, nt - 3, step)
@@ -137,6 +142,10 @@ def noise_floor(x, fs, p, passband, state=None):
     S = ndi.uniform_filter1d(S[:, np.abs(f) <= passband], 3, axis=1, mode="nearest")
     fl = np.percentile(S, p.noise_pct, axis=0) * NOISE_GAIN(p.noise_pct)
     fl = ndi.median_filter(fl, 9, mode="nearest") + 1e-20
+    return _remember(fl, state)
+
+
+def _remember(fl, state):
     if state is not None:
         m = state.get("fl")
         state["fl"] = fl.copy() if m is None else np.minimum(fl, m * 1.05)
@@ -221,7 +230,10 @@ def analyse(x, fs, fc, b, p, budget):
     i0 = max(0, int(b["t"] * fs) - g)
     i1 = min(len(x), int((b["t"] + b["dur"]) * fs) + g)
     s = x[i0:i1]
-    b.update(rho=0., ctrl=0., ev=0., cv=0., kind="other", frames=[])
+    if "us" in b:                                         # the C++ core has already measured this burst
+        b.update(kind="other", frames=[])
+        return classify(x, s, fs, fc, b, p, budget, i0, i1, g) if b["us"] else b
+    b.update(rho=0., ctrl=0., ev=0., cv=0., fp=None, kind="other", frames=[])
     piece = int(p.max_burst_us * 1e-6 * fs)
     r = rate_for(b["bw"])
     y = extract(s[:piece], fs, b["f"], min(b["bw"] * 1.12 + 60e3, r * .98), r)
@@ -247,10 +259,16 @@ def analyse(x, fs, fc, b, p, budget):
         t = cp_test(z, q, b["bw"], scs, ratio)
         if t[0] > b["rho"]:
             b["rho"], b["ctrl"] = t[0], t[1]
-        if t[0] >= p.cp_min_rho and t[0] - t[1] >= p.cp_margin and t[2] >= p.cp_min_evidence and (hit is None or t[2] > hit[1][2]):
+        if t[0] >= p.cp_min_rho and t[0] - t[1] >= p.cp_margin and (t[1] <= .65 * t[0] or (t[0] >= .9 and t[0] - t[1] >= .2)) and t[2] >= p.cp_min_evidence and (hit is None or t[2] > hit[1][2]):
             hit = (name, t)
     if hit:
         b["fp"], (b["rho"], b["ctrl"], b["ev"], _) = hit
+    return classify(x, s, fs, fc, b, p, budget, i0, i1, g)
+
+
+def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
+    """name the burst and decode what it carries"""
+    if b.get("fp"):
         b["kind"] = "drone_wifi" if b["fp"].startswith("wifi") else "drone_control" if b["bw"] < 3e6 else "drone_video"
         if b["fp"] == "ocusync" and p.dec_droneid and 5e6 < b["bw"] < 13e6 and 450 < b["us"] < 800:
             a = max(0, i0 - g)
@@ -302,7 +320,7 @@ class Tracker:
     def __init__(self, p):
         self.p, self.c, self.win, self.ids = p, {}, [], {}
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
-        self.m = p.confirm_m
+        self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
 
     def _key(self, b):
         if b["kind"] in ("wifi", "bluetooth", "other"):
@@ -384,6 +402,8 @@ class Tracker:
         now = (idhit and p.id_alarms) or (machit and p.mac_alarms)
         self.hist.append(hit)
         alarm = bool(now or sum(self.hist[-p.confirm_n:]) >= self.m)
+        self.since = 0 if alarm else self.since + 1
+        alarm = self.since <= self.hold
         w = {"t0": t0, "t1": t1, "score": round(score, 1), "n": n, "hit": bool(hit or now), "id": bool(idhit), "mac": bool(machit),
              "alarm": alarm}
         self.win.append(w)

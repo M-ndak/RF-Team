@@ -3,18 +3,19 @@ from dataclasses import dataclass, field
 
 # name, default, min, max, step, group, help
 SPEC = [
- ("alarm_min_score", 25.0, 0, 200, 1, "Alarm rule", "Evidence one candidate needs inside the window before it raises an alarm. Raise for fewer false alarms."),
- ("alarm_min_bursts", 3, 1, 50, 1, "Alarm rule", "Matching bursts needed inside the window."),
+ ("alarm_min_score", 5.0, 0, 200, 1, "Alarm rule", "Evidence one candidate needs inside the window before it raises an alarm. Raise for fewer false alarms."),
+ ("alarm_min_bursts", 1, 1, 50, 1, "Alarm rule", "Matching bursts needed inside the window."),
  ("window_ms", 200, 50, 2000, 50, "Alarm rule", "Decision window. Each window gets one yes/no answer."),
- ("confirm_m", 2, 1, 20, 1, "Alarm rule", "Alarm only if at least M ..."),
- ("confirm_n", 3, 1, 20, 1, "Alarm rule", "... of the last N windows agree."),
+ ("confirm_m", 1, 1, 20, 1, "Alarm rule", "Alarm only if at least M ..."),
+ ("confirm_n", 1, 1, 20, 1, "Alarm rule", "... of the last N windows agree."),
+ ("hold_n", 5, 0, 50, 1, "Alarm rule", "Keep the alarm on for this many more windows after the last sign of a drone, so it does not flicker between bursts. Live, the hold is two passes over the channel plan."),
  ("id_alarms", True, 0, 1, 1, "Alarm rule", "A decoded DroneID or Remote ID raises an alarm at once."),
  ("id_hold_ms", 2000, 0, 20000, 100, "Alarm rule", "Keep the alarm on this long after a decoded ID. DJI repeats DroneID only about every 600 ms, and changes channel."),
  ("mac_alarms", True, 0, 1, 1, "Alarm rule", "Sustained traffic from a drone maker's MAC address or network name raises an alarm."),
  ("mac_min_frames", 8, 1, 200, 1, "Alarm rule", "Frames needed over the last N windows. A few stray frames only list it as possible."),
  ("hopper_alarms", False, 0, 1, 1, "Alarm rule", "Unknown frequency hoppers raise an alarm. Finds more drone types but causes more false alarms."),
- ("cp_min_rho", 0.55, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum symbol-pattern match (0-1). Drone bursts measured 0.9 to 0.99, Bluetooth 0.2, Wi-Fi 0.05."),
- ("cp_margin", 0.15, 0, 0.8, 0.01, "Drone fingerprint", "How far the match must beat the same test at deliberately wrong timings."),
+ ("cp_min_rho", 0.4, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum symbol-pattern match (0-1). Drone bursts measured 0.9 to 0.99, Bluetooth 0.2, Wi-Fi 0.05."),
+ ("cp_margin", 0.12, 0, 0.8, 0.01, "Drone fingerprint", "How far the match must beat the same test at deliberately wrong timings."),
  ("fp_ocusync", True, 0, 1, 1, "Drone fingerprint", "DJI OcuSync (Air 2S, Mini 2, Mavic series): 15 kHz spacing."),
  ("fp_lightbridge", True, 0, 1, 1, "Drone fingerprint", "DJI Lightbridge (Inspire 2): 10.94 kHz spacing."),
  ("fp_narrow_wifi", True, 0, 1, 1, "Drone fingerprint", "Wi-Fi squeezed into 5 or 10 MHz (Mavic Mini). Ordinary routers don't do this."),
@@ -23,10 +24,14 @@ SPEC = [
  ("cp_min_evidence", 5.0, 1, 30, 0.5, "Drone fingerprint", "Minimum significance per burst. 5 means odds of about 1 in 100,000 by chance."),
  ("evidence_cap", 12.0, 2, 50, 1, "Drone fingerprint", "Most evidence a single burst can add, so one odd burst cannot trigger alone."),
  ("min_symbols", 3, 2, 14, 1, "Drone fingerprint", "Shortest burst to test, in symbols."),
+ ("scan", True, 0, 1, 1, "Channel scan", "Search every channel for DJI's pattern even when no burst stands out. The best protection against misses. Needs the C++ core."),
+ ("scan_min_evidence", 4.0, 1, 30, 0.5, "Channel scan", "Significance needed. 4 means about 1 chance hit in 10,000 channel blocks. Lower finds weaker drones."),
+ ("scan_min_rho", 0.35, 0.05, 0.95, 0.01, "Channel scan", "Smallest pattern match accepted."),
+ ("scan_margin", 0.12, 0, 0.8, 0.01, "Channel scan", "How far the match must beat wrong timings."),
  ("deep_scan", True, 0, 1, 1, "Weak-signal scan", "Search for wideband drone video below the noise floor. Slower."),
  ("deep_min_z", 6.5, 4, 15, 0.1, "Weak-signal scan", "Peak-to-background ratio needed. Raise for fewer false alarms."),
  ("deep_step_mhz", 5.0, 2, 10, 1, "Weak-signal scan", "Spacing of the channels searched."),
- ("snr_db", 8.0, 3, 25, 0.5, "Burst finder", "How far above the noise a burst must be."),
+ ("snr_db", 6.0, 3, 25, 0.5, "Burst finder", "How far above the noise a burst must be."),
  ("dyn_range_db", 22.0, 6, 50, 1, "Burst finder", "Ignore energy this far below the strongest signal at the same instant (splatter)."),
  ("min_burst_us", 120, 30, 1000, 10, "Burst finder", "Ignore shorter bursts."),
  ("max_burst_us", 6000, 500, 50000, 500, "Burst finder", "Longer signals are analysed in pieces of this length."),
@@ -50,6 +55,13 @@ SPEC = [
  ("zc_min", 0.25, 0.05, 0.95, 0.01, "Decoders", "Minimum DroneID sync match."),
 ]
 DEFAULTS = {s[0]: s[1] for s in SPEC}
+
+# Ready-made settings. "Never miss" is the default.
+PRESETS = {
+ "Never miss (DJI)": {},
+ "Balanced": {"alarm_min_score": 15., "alarm_min_bursts": 2, "hold_n": 2, "cp_min_rho": 0.5, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 7.},
+ "Few false alarms": {"alarm_min_score": 25., "alarm_min_bursts": 3, "confirm_m": 2, "confirm_n": 3, "hold_n": 0, "cp_min_rho": 0.55, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 9.},
+}
 
 
 class Params(dict):

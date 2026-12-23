@@ -2,6 +2,27 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.0.0 (2026-12-24)
+
+Built so that DJI drones are not missed, at the price of more false alarms.
+
+### Added
+- Signal core in C++ (`native/dronecore.cpp`): burst finder, pattern matcher, noise floor, DroneID sync search, Wi-Fi Viterbi decoder. Ready-built for Windows and Linux on x64; `native/build.sh` builds it for other machines. Without it the app falls back to Python
+- Channel scan: slides DJI's patterns along every channel, so a burst no longer has to stand out from the noise
+- Mavic 2 control link pattern (one 69 us symbol sent twice, 346.35 us apart). It was seen before but not recognised
+- Ready-made settings: Never miss (default), Balanced, Few false alarms
+- `hold_n`, which keeps the alarm on between bursts
+
+### Changed
+- One matching burst is now enough for an alarm. Before, it took three in two of three windows
+- Live alarms are decided after every snapshot instead of after a full pass over the channels
+- Parameters saved by older versions are dropped once, because the alarm rules changed
+
+### Measured on development recordings (reserved ones were not opened)
+- Every DroneDetect development recording raised an alarm
+- Mavic 2 Pro hovering or flying: 45 of 48 Pluto-style 50 ms snapshots matched, up from 1 of 57
+- False alarms: 4 of 90 one-second Bluetooth recordings, 10 of 43 indoor Wi-Fi recordings
+
 ## v1.2.1 (2026-12-24)
 
 ### Added

@@ -1,6 +1,6 @@
 # Drone detector test bench
 
-Detects drones at 2.4 GHz, live from an ADALM-Pluto SDR or from raw IQ recordings. See [CHANGELOG](../CHANGELOG.md) for versions.
+Detects drones, above all DJI, at 2.4 GHz, live from an ADALM-Pluto SDR or from raw IQ recordings. See [CHANGELOG](../CHANGELOG.md) for versions.
 
 ## Run
 
@@ -32,7 +32,7 @@ No Pluto yet? Tick **Simulate** to replay a recording as if it were live, with t
 | Snapshot | Length of each gap-free capture |
 | What's really there | Tell the app, and it scores its accuracy live |
 
-USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Each pass over the channels gives one decision. Alarm start and end times go to `results/live_log.csv`. The app only receives; it never transmits.
+USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`. The app only receives; it never transmits.
 
 The driver code was tested with Analog Devices' iio-emu Pluto emulator, not yet with a physical Pluto.
 
@@ -58,14 +58,22 @@ If you tune parameters on the reserved set, it stops being a fair test.
 ## How it decides
 
 1. **Burst finder**: spectrogram, noise floor per frequency, energy above it.
-2. **Fingerprint**: OFDM symbols start with a copy of their own end. The detector folds each burst at a known drone symbol length and measures the match, then repeats at wrong lengths. A burst counts only if the right one clearly wins and chance is below 1 in 100,000.
-3. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
-4. **DroneID search**: a matched filter on DJI's known DroneID channels.
-5. **Alarm rule**: enough evidence and bursts in a 200 ms window, in M of the last N windows; or sustained traffic from a drone maker's MAC address; or a decoded DroneID or Remote ID, held for 2 s.
+2. **Fingerprint**: OFDM symbols start with a copy of their own end. The detector folds each burst at a known drone symbol length and measures the match, then repeats at wrong lengths. A burst counts only if the right one clearly wins.
+3. **Channel scan**: the same test slid along every channel, whether or not a burst is visible. The main protection against misses.
+4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
+5. **DroneID search**: a matched filter on DJI's known DroneID channels.
+6. **Alarm rule**: in the default Never miss setting, one match is enough. Sustained traffic from a drone maker's MAC address and a decoded DroneID or Remote ID also count.
+
+| Setting | Use it for |
+|---|---|
+| Never miss (DJI) | The default. Expect false alarms near busy Wi-Fi: 10 of 43 one-second indoor recordings, against 4 of 90 Bluetooth ones |
+| Balanced | Two matches and stronger evidence. Not measured on the full development set yet |
+| Few false alarms | Three matches in two of three windows, like v1. Not measured on the full development set yet |
 
 | Fingerprint | Spacing | Prefix | Seen on |
 |---|---|---|---|
-| DJI OcuSync | 15 kHz | 0.0703 | Air 2S, Mini 2, Mavic Pro, Mavic 2 Pro |
+| DJI OcuSync | 15 kHz | 0.0703 | Air 2S, Mini 2, Mavic Pro, Mavic 2 Pro video |
+| DJI OcuSync 2 control | one 69.27 us symbol repeated after 346.35 us | | Mavic 2 Pro |
 | DJI Lightbridge | 10.9375 kHz | 1/8 | Inspire 2 |
 | 5 MHz Wi-Fi | 78.125 kHz | 1/4 | Mavic Mini |
 | 10 MHz Wi-Fi | 156.25 kHz | 1/4 | not seen in a recording yet |
@@ -84,7 +92,9 @@ DJI sends DroneID about every 600 ms on changing 2.4 and 5.8 GHz channels, so ma
 
 ## Speed
 
-Work is spread over CPU cores (set on the left). To go faster, turn off `deep_scan`, `droneid_search` or `dec_wifi`, or lower `dec_max_per_block`.
+The heavy work is in `native/dronecore.cpp`. Ready-built files for Windows and Linux x64 are included; on a Raspberry Pi run `sh native/build.sh`. The Parameters panel says whether the core loaded.
+
+Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (misses more), `deep_scan`, `droneid_search` or `dec_wifi`, or lower `dec_max_per_block`.
 
 ## Limits
 
@@ -93,6 +103,11 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `deep_sc
 - Zero false alarms in a short test does not mean zero forever. The Accuracy tab shows the highest rate the data still allows.
 - DroneID serials and pilot positions are personal data. Monitor only drones you have permission to.
 
+- Newer DJI drones with O4 (Mini 4 Pro, Air 3, Mavic 3 Pro and later) have not been tested, and may use patterns the detector doesn't know.
+- DJI Naza is a flight controller, not a radio. The DT7/DR16, Futaba or other radio wired to it uses spread-spectrum hopping that this detector does not recognise.
+
 ## Credits
+
+FFT: pocketfft (BSD, in `native/`).
 
 DroneID format: Schiller et al., NDSS 2023, and proto17/dji_droneid (MIT). Remote ID format: opendroneid-core-c (Apache-2.0). Code here is an independent implementation.

@@ -121,6 +121,18 @@ def lte_burst(sc=72, nsym=7, rng=None, zc=False):
     return np.concatenate(o)
 
 
+def mavic2_burst(rng):
+    """Mavic 2 style control burst at 1.92 MS/s: 7 symbols of 133 samples, the 2nd and 7th identical"""
+    def sym():
+        X = np.zeros(128, complex)
+        X[np.r_[-36:0, 1:37] % 128] = np.exp(2j * np.pi * rng.random(72))
+        t = np.fft.ifft(X) * 128 / np.sqrt(72)
+        return np.r_[t[-5:], t]
+    a = [sym() for _ in range(7)]
+    a[6] = a[1]
+    return np.concatenate(a)
+
+
 def bt_burst(us=1250, rng=None):
     rng = rng or np.random.default_rng(1)
     f = np.repeat(2. * rng.integers(0, 2, us) - 1, 8)

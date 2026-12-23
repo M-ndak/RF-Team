@@ -12,8 +12,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
-from dronedet import __version__, engine, evaluate, iqio, live
-from dronedet.params import Params, SPEC
+from dronedet import __version__, engine, evaluate, iqio, live, native
+from dronedet.params import Params, SPEC, PRESETS
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(ROOT, "settings.json")
@@ -210,7 +210,7 @@ class Evaluator:
     def view(self, params=None):
         """with params, the alarm rule is re-applied to what was already measured, so sliders act at once"""
         r = [x for x in list(self.res) if x["windows"] or x.get("error")]
-        p = Params({**self.p, **{k: params[k] for k in ("alarm_min_score", "alarm_min_bursts", "confirm_m", "confirm_n", "id_alarms", "mac_alarms") if k in params}}) if params else self.p
+        p = Params({**self.p, **{k: params[k] for k in ("alarm_min_score", "alarm_min_bursts", "confirm_m", "confirm_n", "hold_n", "id_alarms", "mac_alarms") if k in params}}) if params else self.p
         m = evaluate.metrics(r, p, None if p == self.p else p.alarm_min_score) if r else None
         el = time.time() - self.t0
         return {"state": self.state, "done": len(self.res) - (self.state == "running"), "n": self.n, "now": self.now, "elapsed": el, "sec": self.sec, "total": self.total,
@@ -219,12 +219,16 @@ class Evaluator:
                            "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 
+RULES = 2
 PLAYER, EVAL = Player(), Evaluator()
 
 
 def load_settings():
     try:
-        return json.load(open(SETTINGS))
+        s = json.load(open(SETTINGS))
+        if s.get("rules") != RULES:                      # saved under older alarm rules: keep the folder, drop the values
+            s.pop("params", None)
+        return s
     except Exception:
         return {}
 
@@ -252,7 +256,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/":
             return self.send(open(os.path.join(ROOT, "web", "index.html"), "rb").read(), ct="text/html; charset=utf-8")
         if p == "/api/spec":
-            return self.send({"spec": SPEC, "settings": load_settings(), "cpus": os.cpu_count(), "cores": CORES, "version": __version__, "folder": ARGS.folder})
+            return self.send({"spec": SPEC, "presets": PRESETS, "core": bool(native.lib), "settings": load_settings(), "cpus": os.cpu_count(), "cores": CORES, "version": __version__, "folder": ARGS.folder})
         if p == "/api/state":
             return self.send(PLAYER.view(int(q.split("=")[-1] or 0)))
         if p == "/api/features.csv":
@@ -288,7 +292,7 @@ class H(BaseHTTPRequestHandler):
             elif self.path == "/api/evalstop":
                 EVAL.halt = True
             elif self.path == "/api/settings":
-                json.dump(q, open(SETTINGS, "w"), indent=1)
+                json.dump({**q, "rules": RULES}, open(SETTINGS, "w"), indent=1)
             else:
                 return self.send({"error": "not found"}, 404)
             self.send({"ok": True})

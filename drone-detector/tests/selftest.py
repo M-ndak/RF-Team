@@ -41,12 +41,12 @@ if __name__ == "__main__":
     check("Remote ID from the official library, Wi-Fi and Bluetooth", r["alarm"] and len(e) == 2 and all(
         q.get("serial") == "1581F0EXAMPLE0000001" and abs(q["lat"] - 18.5204) < 1e-5 and abs(q["pilot_lat"] - 18.519) < 1e-5 for q in e))
     rng = np.random.default_rng(5)
-    for n, mk, want in (("DJI-style hopper raises an alarm", lambda: S.lte_burst(72, 7, rng), True), ("Bluetooth alone does not", lambda: None, False)):
+    for n, mk, want in (("DJI-style hopper raises an alarm", lambda: S.lte_burst(72, 7, rng), True), ("Mavic 2 style control link raises an alarm", lambda: S.mavic2_burst(rng), None), ("Bluetooth alone does not", lambda: None, False)):
         x = S.noise(int(1.0 * fs), .3, 7)
         for t in np.arange(.002, .99, .012):
             b = mk()
-            x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
-        check(n, engine.run(Mem(x, fs), Params())["alarm"] == want)
+            x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 1.92e6 if want is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
+        check(n, engine.run(Mem(x, fs), Params())["alarm"] == (want is None or want))
     class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
         def open(s):
             s.k = 0
@@ -62,8 +62,8 @@ if __name__ == "__main__":
                     x = S.place(x, S.lte_burst(72, 7, rng), 15.36e6, s.fs, t, rng.uniform(-8e6, 8e6), .5)
             return x.astype(np.complex64)
     seen = []
-    engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 13)
-    check("Live scan: alarm starts, then clears after the drone leaves", any(seen[:7]) and not any(seen[-3:]))
+    engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 70)
+    check("Live scan: alarm starts, then clears after the drone leaves", any(seen[:2]) and all(seen[2:40]) and not any(seen[-10:]))
     for p in sorted(glob.glob(os.path.join(R, "test_clips", "*"))):
         t = iqio.label(p)["truth"]
         if t is not None:

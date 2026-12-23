@@ -7,7 +7,7 @@ Every frame returned has passed its 32-bit checksum.
 import zlib
 import numpy as np
 from .dsp import extract
-from . import remoteid
+from . import native, remoteid
 
 LSTS = np.r_[np.arange(-26, 0), np.arange(1, 27)]
 _L = np.array([1,1,-1,-1,1,1,-1,1,-1,1,1,1,1,1,1,-1,-1,1,1,-1,1,-1,1,1,1,1,
@@ -42,6 +42,8 @@ _BM = np.stack([_o[_PV[:, i], _IU] for i in (0, 1)], 1)     # [state, branch, 2]
 
 def viterbi(llr):
     """llr > 0 means bit 0"""
+    if native.lib:
+        return native.viterbi(llr)
     n = len(llr) // 2
     l = llr[:2 * n].reshape(n, 2)
     bm = np.einsum("sbc,nc->nsb", _BM, l)
