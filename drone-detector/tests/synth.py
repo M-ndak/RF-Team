@@ -142,3 +142,26 @@ def place(x, s, fs_s, fs, t0, f, amp=1.0):
 def noise(n, sd=0.05, seed=0):
     r = np.random.default_rng(seed)
     return sd / np.sqrt(2) * (r.standard_normal(n) + 1j * r.standard_normal(n))
+
+
+# Frames built by the official opendroneid-core-c library (Apache-2.0) with made-up values, so the decoder is checked
+# against someone else's encoder and not only against the one above.
+OFFICIAL = {
+    "beacon": "80000000ffffffffffff0211223344550211223344550000d19361320000000064002004000b5249442d4558414d504c4501018cdd85fa0bbc0d07f2190502123135383146304558414d504c45303030303030310000001222231e0120fd090b58a3052ca80cd00c70080000150e000032004578616d706c6520666c69676874000000000000000000420070c6090bf060052c0100000000000000300c000000000052004f50455241544f522d4558414d504c4500000000000000",
+    "nan": "d0000000516f9a010000021122334455506f9a0100ff00000409506f9a13038b008869199d92090100108107f2190502123135383146304558414d504c45303030303030310000001222231e0120fd090b58a3052ca80cd00c70080000150e000032004578616d706c6520666c69676874000000000000000000420070c6090bf060052c0100000000000000300c000000000052004f50455241544f522d4558414d504c45000000000000000e040001000207",
+    "basic": "02123135383146304558414d504c4530303030303031000000",
+    "loc": "1222231e0120fd090b58a3052ca80cd00c70080000150e0000",
+    "sys": "420070c6090bf060052c0100000000000000300c0000000000",
+}
+
+
+def remote_id_example(fs=30e6, seconds=0.4):
+    """a recording at 2437 MHz of one pretend drone sending Remote ID over Wi-Fi beacon, Wi-Fi NAN and Bluetooth"""
+    x = noise(int(seconds * fs), .05)
+    for k, t in enumerate(np.arange(.01, seconds - .01, .1)):
+        place(x, ofdm6(fcs(bytes.fromhex(OFFICIAL["beacon"]))), 20e6, fs, t, 0., .4)
+        place(x, ofdm6(fcs(bytes.fromhex(OFFICIAL["nan"]))), 20e6, fs, t + .03, 0., .4)
+        for j, m in enumerate(("basic", "loc", "sys")):
+            ad = bytes([30, 0x16, 0xFA, 0xFF, 0x0D, k]) + bytes.fromhex(OFFICIAL[m])
+            place(x, ble_adv(ad), 8e6, fs, t + .05 + .01 * j, -11e6, .3)
+    return x

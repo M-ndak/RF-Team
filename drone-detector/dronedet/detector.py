@@ -341,7 +341,7 @@ class Tracker:
             ven = drone_vendor(f)
             key, cls = (f.get("tx") or "to " + f.get("rx", "?")), "BLE" if f.get("phy", "").startswith("BLE") else "Wi-Fi"
             if rid:
-                key, cls = f"RID {rid.get('serial') or f.get('tx')}", rid["type"]
+                key, cls = f"RID {f.get('tx') or rid.get('serial')}", rid["type"]     # Bluetooth sends one field per message
         e = self.ids.setdefault(key, {"class": cls, "n": 0, "first": t, "vendor": ven, "types": {}})
         e["n"] += 1
         e["last"] = t

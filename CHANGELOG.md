@@ -2,6 +2,15 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v1.2.1 (2026-12-24)
+
+### Added
+- `make_example.py`, which writes a made-up Remote ID recording to try in the app
+- Self test against Remote ID frames built by the official Open Drone ID library
+
+### Fixed
+- Bluetooth Remote ID from one drone was split into several entries
+
 ## v1.2.0 (2026-12-24)
 
 ### Added

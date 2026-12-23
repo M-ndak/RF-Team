@@ -13,6 +13,8 @@ Double-click `run_app.bat` (needs Python 3.10+). A page opens at http://127.0.0.
 | Decoded IDs | DroneID, drone MAC address and Remote ID: decoded or not, per drone and per recording |
 | Features | 19 measurements for each signal, and a CSV of every burst |
 
+`python make_example.py "D:\Drone Datasets\Examples"` writes a made-up Remote ID recording to try.
+
 Other commands: `python tests/selftest.py` checks everything. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
 
 ## Live from a Pluto

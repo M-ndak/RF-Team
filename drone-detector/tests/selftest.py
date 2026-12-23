@@ -36,6 +36,10 @@ if __name__ == "__main__":
     ad = bytes([30, 0x16, 0xFA, 0xFF, 0x0D, 1]) + S.rid_pack()[1][0]
     f = ble.decode_burst(S.place(S.noise(int(2e-3 * fs), .1), S.ble_adv(ad), 8e6, fs, 1e-3, -11e6), fs, -11e6, 2426e6)
     check("Bluetooth LE Remote ID", bool(f) and "remote_id" in f[0])
+    r = engine.run(Mem(S.remote_id_example(), fs), Params())
+    e = list(r["ids"].values())
+    check("Remote ID from the official library, Wi-Fi and Bluetooth", r["alarm"] and len(e) == 2 and all(
+        q.get("serial") == "1581F0EXAMPLE0000001" and abs(q["lat"] - 18.5204) < 1e-5 and abs(q["pilot_lat"] - 18.519) < 1e-5 for q in e))
     rng = np.random.default_rng(5)
     for n, mk, want in (("DJI-style hopper raises an alarm", lambda: S.lte_burst(72, 7, rng), True), ("Bluetooth alone does not", lambda: None, False)):
         x = S.noise(int(1.0 * fs), .3, 7)
