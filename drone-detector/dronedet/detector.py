@@ -1,10 +1,11 @@
 """Burst finder, 15 kHz OFDM fingerprint, classification, and candidate tracking."""
 import json
+from functools import lru_cache
 import os
 import numpy as np
 from scipy import fft as sfft, ndimage as ndi
 from . import droneid, wifi, ble
-from .dsp import extract
+from .dsp import extract, spectrum_of
 
 HERE = os.path.dirname(__file__)
 VENDORS = json.load(open(os.path.join(HERE, "drone_vendors.json"), encoding="utf8"))
@@ -12,9 +13,9 @@ _OUI = {k.lower(): v for k, v in VENDORS["oui"].items()}
 
 
 def drone_vendor(fr):
-    m = fr.get("tx") or ""
-    if m and not fr.get("random_addr") and _OUI.get(m[:8]):
-        return _OUI[m[:8]]
+    for m in (fr.get("tx") or "", fr.get("rx") or ""):      # an ACK names only the receiver, which still proves it is there
+        if m and not fr.get("random_addr") and _OUI.get(m[:8]):
+            return _OUI[m[:8]]
     s = fr.get("ssid", "").lower()
     for p, v in VENDORS["ssid_prefix"].items():
         if s.startswith(p.lower()):
@@ -37,28 +38,50 @@ def _fold(p, e, T, w):
     return float(r[o]), int((B[:, o] > 0).sum()), o
 
 
+# name, label, subcarrier spacing, prefix ratio, natural rate (1024 or 64 carriers), narrowest and widest burst
+FPS = [("ocusync", "DJI OcuSync", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
+       ("lightbridge", "DJI Lightbridge", 10937.5, 1 / 8, 11.2e6, 0.8e6, 12e6),
+       ("wifi5", "5 MHz Wi-Fi", 78125., 1 / 4, 5e6, 3.0e6, 5.6e6),
+       ("wifi10", "10 MHz Wi-Fi", 156250., 1 / 4, 10e6, 7.0e6, 9.8e6)]
+FP_LABEL = {f[0]: f[1] for f in FPS} | {"custom": "Custom pattern"}
+
+
+def fingerprints(p, bw):
+    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and f[5] <= bw <= f[6]]
+    if p.custom_scs_khz > 0:
+        k = p.custom_scs_khz * 1e3
+        l.append(("custom", "Custom pattern", k, p.custom_cp_ratio, k * 1024 if k < 40e3 else k * 64, 0, 1e9))
+    return l
+
+
 def cp_test(y, fs, bw, scs=15e3, ratio=72 / 1024):
-    """y: burst at fs = 15.36 MS/s / d. Returns rho, control rho, evidence (-log10 p), symbols."""
+    """y: burst sampled at fs, a multiple of scs. Returns rho, control rho, evidence (-log10 p), symbols."""
     L = int(round(fs / scs))
     cp = max(3, int(round(L * ratio)))
     w = max(3, int(round(cp * 0.9)))
-    P = np.abs(y) ** 2
     if len(y) < L + cp + w + 4:
         return 0., 0., 0., 0
+    y = y.astype(np.complex128)
+    P = np.abs(y) ** 2
 
     def run(L):
         return _fold(y[L:] * np.conj(y[:-L]), (P[L:] + P[:-L]) / 2, L + cp, w)
     rho, k, _ = run(L)
-    ctrl = max(run(int(L * f))[0] for f in (0.83, 0.91, 1.09, 1.17) if int(L * f) + cp + w + 4 < len(y)) \
-        if len(y) > int(L * .83) + cp + w + 4 else 0.
+    ctrl = 0.
+    if rho > 0.3:                                        # the wrong-timing checks only matter for a match
+        ctrl = max([run(int(L * f))[0] for f in (0.83, 0.91, 1.09, 1.17) if int(L * f) + cp + w + 4 < len(y)] or [0.])
     dof = max(1.5, k * w / fs * bw)                      # independent samples in the prefix sum
     trials = (L + cp) / max(1, fs / bw)
     ev = -(dof - 1) * np.log10(max(1e-12, 1 - min(rho, .99999) ** 2)) - np.log10(max(trials, 1))
     return rho, ctrl, float(max(ev, 0)), k
 
 
-def rate_for(bw):
-    return 3.84e6 if bw < 2.8e6 else 7.68e6 if bw < 6e6 else 15.36e6 if bw < 13e6 else 30.72e6
+def rate_for(bw, base=15.36e6):
+    """base * 2^k, at least 1.25 x the bandwidth"""
+    r = base * 8
+    while r / 2 >= 1.25 * bw and r / 2 >= base / 8:
+        r /= 2
+    return r
 
 
 def deep_scan(x, fs, p, half_hz):
@@ -69,8 +92,9 @@ def deep_scan(x, fs, p, half_hz):
     lim = half_hz - 3e6
     if lim < 0 or len(x) / fs < 5e-3:
         return out
+    X = spectrum_of(x)
     for f in np.arange(-(lim // st) * st, lim + 1, st):
-        y = extract(x, fs, f, 5.6e6, r)
+        y = extract(x, fs, f, 5.6e6, r, X)
         # limiter in 10 us steps: strong bursts must not dominate the average
         a = np.sqrt(np.maximum(ndi.uniform_filter1d(np.abs(y) ** 2, 76), 1e-20))
         y = y / a
@@ -91,19 +115,42 @@ def deep_scan(x, fs, p, half_hz):
     return out
 
 
+@lru_cache(None)
 def NOISE_GAIN(pct, dof=5.0):
     from scipy.stats import gamma
     return 1.0 / gamma.ppf(pct / 100.0, dof, scale=1 / dof)
 
 
 # ------------------------------------------------------------------ bursts
-def find_bursts(x, fs, p, passband, state=None):
+def noise_floor(x, fs, p, passband, state=None):
+    """noise per frequency from a sample of the block; state remembers the quietest seen in this recording,
+    so a busy channel can't hide itself"""
+    nf = sfft.next_fast_len(int(round(fs / 58.6e3)))
+    nt = len(x) // nf
+    step = max(3, nt // 260)
+    k = np.arange(0, nt - 3, step)
+    r = (k[:, None] + np.arange(3)).ravel()
+    win = np.hanning(nf).astype(np.float32)
+    S = sfft.fft(x[:nt * nf].reshape(nt, nf)[r] * win, axis=1)
+    S = np.fft.fftshift(S.real ** 2 + S.imag ** 2, axes=1).reshape(len(k), 3, nf).mean(1)
+    f = np.fft.fftshift(np.fft.fftfreq(nf, 1 / fs))
+    S = ndi.uniform_filter1d(S[:, np.abs(f) <= passband], 3, axis=1, mode="nearest")
+    fl = np.percentile(S, p.noise_pct, axis=0) * NOISE_GAIN(p.noise_pct)
+    fl = ndi.median_filter(fl, 9, mode="nearest") + 1e-20
+    if state is not None:
+        m = state.get("fl")
+        state["fl"] = fl.copy() if m is None else np.minimum(fl, m * 1.05)
+        fl = np.minimum(fl, state["fl"] * 2)
+    return fl
+
+
+def find_bursts(x, fs, p, passband, fl=None):
     nf = sfft.next_fast_len(int(round(fs / 58.6e3)))
     nt = len(x) // nf
     if nt < 8:
         return [], None
     win = np.hanning(nf).astype(np.float32)
-    S = sfft.fft(x[:nt * nf].reshape(nt, nf) * win, axis=1, workers=2)
+    S = sfft.fft(x[:nt * nf].reshape(nt, nf) * win, axis=1)
     S = (S.real ** 2 + S.imag ** 2).astype(np.float32)
     S = np.fft.fftshift(S, axes=1)
     f = np.fft.fftshift(np.fft.fftfreq(nf, 1 / fs))
@@ -111,13 +158,8 @@ def find_bursts(x, fs, p, passband, state=None):
     f = f[np.abs(f) <= passband]
     raw = S
     S = ndi.uniform_filter(S, (3, 3), mode="nearest")
-    # low percentile per frequency, scaled up to the mean noise level (3x3 average of a Hann STFT)
-    fl = np.percentile(S[::2], p.noise_pct, axis=0) * NOISE_GAIN(p.noise_pct)
-    fl = ndi.median_filter(fl, 9, mode="nearest") + 1e-20
-    if state is not None:                      # remember the quietest floor seen, so a busy channel can't hide itself
-        m = state.get("fl")
-        state["fl"] = fl.copy() if m is None else np.minimum(fl, m * 1.05)
-        fl = np.minimum(fl, state["fl"] * 2)
+    if fl is None:
+        fl = noise_floor(x, fs, p, passband)
     N = S / fl
     if p.dc_notch_khz:
         N[:, np.abs(f) < p.dc_notch_khz * 1e3] = 0
@@ -160,6 +202,19 @@ def refine(y, fs):
     return (int(on[0]), int(on[-1]) + 1) if len(on) else (0, len(y))
 
 
+def shape_features(y, r, bw):
+    """waveform statistics of one burst (also exported on the Features page)"""
+    P = np.abs(y) ** 2
+    mean = P.mean() + 1e-20
+    n = min(len(y), 1 << 15)
+    S = np.abs(sfft.fft(y[:n] * np.hanning(n))) ** 2
+    f = np.abs(np.fft.fftfreq(n, 1 / r))
+    S = ndi.uniform_filter1d(S, max(1, n // 256), mode="wrap")[f <= bw * 0.45] + 1e-20
+    d = np.angle(y[1:] * np.conj(y[:-1])) * r / 2 / np.pi
+    return {"papr": float(10 * np.log10(np.percentile(P, 99.9) / mean)), "kurt": float((P ** 2).mean() / mean ** 2),
+            "flat": float(np.exp(np.log(S).mean()) / S.mean()) if len(S) else 0., "fdev": float(np.median(np.abs(d - np.median(d))) / 1e3)}
+
+
 def analyse(x, fs, fc, b, p, budget):
     """classify one burst; adds kind, evidence and any decoded frames"""
     g = int(40e-6 * fs)
@@ -171,19 +226,33 @@ def analyse(x, fs, fc, b, p, budget):
     r = rate_for(b["bw"])
     y = extract(s[:piece], fs, b["f"], min(b["bw"] * 1.12 + 60e3, r * .98), r)
     u, v = refine(y, r)
-    y = y[u:v]
-    if len(y) < 20:
+    m = y[u:v]
+    if len(m) < 20:
         return b
-    b["us"] = len(y) / r * 1e6 if i1 - i0 <= piece else b["dur"] * 1e6
-    m = np.abs(ndi.uniform_filter1d(y, 3))
+    b.update(shape_features(m, r, b["bw"]))
+    b["us"] = len(m) / r * 1e6 if i1 - i0 <= piece else b["dur"] * 1e6
+    m = np.abs(ndi.uniform_filter1d(m, 3))
     k = int(8e-6 * r)
     m = m[k:-k] if len(m) > 4 * k else m
     b["cv"] = float(m.std() / (m.mean() + 1e-12))
-    if b["us"] >= p.min_symbols * 1e3 / p.scs_khz * (1 + p.cp_ratio) - 8:
-        b["rho"], b["ctrl"], b["ev"], b["nsym"] = cp_test(y, r, b["bw"], p.scs_khz * 1e3, p.cp_ratio)
-    if b["rho"] >= p.cp_min_rho and b["rho"] - b["ctrl"] >= p.cp_margin and b["ev"] >= p.cp_min_evidence:
-        b["kind"] = "drone_control" if b["bw"] < 3e6 else "drone_video"
-        if p.dec_droneid and 7e6 < b["bw"] < 12e6 and 480 < b["us"] < 760:
+    hit = None
+    for name, _, scs, ratio, base, _, _ in fingerprints(p, b["bw"]):
+        if b["us"] < p.min_symbols * 1e6 / scs * (1 + ratio) - 8:
+            continue
+        q = rate_for(b["bw"], base)
+        if q == r:
+            z = y[u:v]
+        else:
+            z = extract(s[:piece], fs, b["f"], min(b["bw"] * 1.12 + 60e3, q * .98), q)[int(u * q / r):int(v * q / r)]
+        t = cp_test(z, q, b["bw"], scs, ratio)
+        if t[0] > b["rho"]:
+            b["rho"], b["ctrl"] = t[0], t[1]
+        if t[0] >= p.cp_min_rho and t[0] - t[1] >= p.cp_margin and t[2] >= p.cp_min_evidence and (hit is None or t[2] > hit[1][2]):
+            hit = (name, t)
+    if hit:
+        b["fp"], (b["rho"], b["ctrl"], b["ev"], _) = hit
+        b["kind"] = "drone_wifi" if b["fp"].startswith("wifi") else "drone_control" if b["bw"] < 3e6 else "drone_video"
+        if b["fp"] == "ocusync" and p.dec_droneid and 5e6 < b["bw"] < 13e6 and 450 < b["us"] < 800:
             a = max(0, i0 - g)
             d, z = droneid.decode(x[a:i1 + g], fs, b["f"], p.turbo_iters, p.zc_min)
             b["zc"] = z
@@ -191,6 +260,9 @@ def analyse(x, fs, fc, b, p, budget):
                 b["kind"] = "drone_id"
             if d:
                 b["frames"].append(d)
+        if b["kind"] == "drone_wifi" and p.dec_wifi and budget[0] > 0:
+            budget[0] -= 1
+            b["frames"] = wifi.decode_burst(s[:int(8e-3 * fs)], fs, b["f"], 9e6 if b["fp"] == "wifi10" else 4.4e6)
         return b
     fa = fc + b["f"]
     if p.dec_ble and b["bw"] < 2.4e6 and b["us"] < 500:
@@ -219,7 +291,7 @@ def analyse(x, fs, fc, b, p, budget):
 
 
 # ------------------------------------------------------------------ tracker
-LABEL = {"drone_control": "Drone control link (15 kHz OFDM hopper)", "drone_video": "Drone video link (15 kHz OFDM)",
+LABEL = {"drone_control": "Drone control link", "drone_video": "Drone video link", "drone_wifi": "Drone Wi-Fi link",
          "drone_id": "DJI DroneID broadcast", "drone_weak": "Weak drone video link (below noise)",
          "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "hopper?": "Unknown narrowband hopper", "other": "Unclassified"}
 
@@ -229,7 +301,7 @@ class Tracker:
 
     def __init__(self, p):
         self.p, self.c, self.win, self.ids = p, {}, [], {}
-        self.hist = []
+        self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
         self.m = p.confirm_m
 
     def _key(self, b):
@@ -237,16 +309,22 @@ class Tracker:
             return b["kind"]
         if b["kind"] == "hopper?":
             return f"hopper {round(b['bw'] / 4e5)} {round(np.log(max(b['us'], 1)) / .12)}"
-        return b["kind"]
+        return b["kind"] + (" " + b["fp"] if b.get("fp") else "")
 
     def add(self, b, t0, fc, score=True):
         k = self._key(b)
-        c = self.c.setdefault(k, {"kind": b["kind"], "n": 0, "freqs": {}, "snr": [], "rho": [], "ctrl": [], "us": [], "bw": [], "ev": 0.,
+        c = self.c.setdefault(k, {"kind": b["kind"], "fp": b.get("fp"), "n": 0, "freqs": {}, "t": [], "on": 0., "seq": [], "cv": [], "papr": [], "kurt": [], "flat": [], "fdev": [], "snr": [], "rho": [], "ctrl": [], "us": [], "bw": [], "ev": 0.,
                                   "first": t0 + b["t"], "last": 0., "peak": 0., "alarm": False})
         c["n"] += 1
+        c["t"].append(t0 + b["t"])
+        c["on"] += b["dur"]
+        if len(self.rows) < 50000:
+            self.rows.append((t0 + b["t"], k, (fc + b["f"]) / 1e6, b["bw"] / 1e6, b.get("us", 0.), b["snr"], b.get("cv", 0.), b.get("papr", 0.), b.get("kurt", 0.),
+                              b.get("flat", 0.), b.get("fdev", 0.), b.get("rho", 0.), b.get("ctrl", 0.), b.get("ev", 0.), b.get("fp") or ""))
         q = round((fc + b["f"]) / 1e6)
         c["freqs"][q] = c["freqs"].get(q, 0) + 1
-        for n in ("snr", "rho", "ctrl", "us", "bw"):
+        c["seq"].append(q)
+        for n in ("cv", "papr", "kurt", "flat", "fdev", "snr", "rho", "ctrl", "us", "bw"):
             if len(c[n]) < 4000:
                 c[n].append(b.get(n, 0.))
         c["last"] = t0 + b["t"]
@@ -288,7 +366,12 @@ class Tracker:
         s2 = sum(min(w["ev"], p.evidence_cap) for w in weak)
         n2 = len(weak)
         idhit = any((f.get("type") == "DJI DroneID" or f.get("remote_id")) for b in bursts for f in b["frames"])
-        machit = any(drone_vendor(f) for b in bursts for f in b["frames"] if f.get("type") != "DJI DroneID")
+        if idhit:
+            self.last_id = t1
+        idhit = idhit or t1 - self.last_id <= p.id_hold_ms / 1e3 + 1e-6
+        self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"] if f.get("type") != "DJI DroneID"))
+        rec = self.mac[-p.confirm_n:]
+        machit = sum(rec) >= p.mac_min_frames and sum(v > 0 for v in rec) >= self.m
         hop = 0
         if p.hopper_alarms:
             g = {}
@@ -306,9 +389,29 @@ class Tracker:
         self.win.append(w)
         return w
 
+    def features(self):
+        """one row per signal type: median burst features plus how it behaves over time"""
+        out, T = [], max(1e-6, self.win[-1]["t1"] - self.win[0]["t0"]) if self.win else 1.
+        for k, c in self.c.items():
+            med = lambda n: float(np.median(c[n])) if c[n] else None
+            t = np.sort(c["t"])
+            g = np.diff(t)
+            hops = sum(a != b for a, b in zip(c["seq"], c["seq"][1:]))
+            out.append({"label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else "") + LABEL[c["kind"]], "drone": c["kind"].startswith("drone"), "bursts": c["n"],
+                        "bw": med("bw") / 1e6, "us": med("us"), "us_sd": float(np.std(c["us"])), "snr": med("snr"), "cv": med("cv"), "papr": med("papr"), "kurt": med("kurt"),
+                        "flat": med("flat"), "fdev": med("fdev"), "rho": med("rho"), "ctrl": med("ctrl"), "ev": c["ev"] / max(1, c["n"]), "rate": c["n"] / T,
+                        "gap": float(np.median(g) * 1e3) if len(g) else None, "duty": min(1., c["on"] / T), "nfreq": len(c["freqs"]),
+                        "span": max(c["freqs"]) - min(c["freqs"]), "hops": hops / T})
+        return sorted(out, key=lambda q: (not q["drone"], -q["bursts"]))
+
+    @property
+    def has_id(self):
+        return any(w["id"] for w in self.win) and self.p.id_alarms
+
     def candidates(self):
         p, out = self.p, []
         nwin = max(1, len(self.win))
+        mac_alarm = p.mac_alarms and any(w["mac"] for w in self.win)
         for k, c in self.c.items():
             med = lambda n: float(np.median(c[n])) if c[n] else 0.
             kind = c["kind"]
@@ -317,26 +420,26 @@ class Tracker:
                 continue
             alarmed = any(w["alarm"] for w in self.win)
             if drone:
-                verdict = "DRONE" if alarmed and (c["ev"] >= p.alarm_min_score or kind == "drone_id") else "possible"
-                why = f"matches the DJI-style 15 kHz fingerprint at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
+                verdict = "DRONE" if alarmed and (c["ev"] >= p.alarm_min_score or (kind == "drone_id" and self.has_id)) else "possible"
+                why = f"matches the {FP_LABEL.get(c['fp'], 'DJI')} symbol pattern at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
                 if kind == "drone_weak":
                     why = f"steady 15 kHz pattern {med('rho'):.1f}x background, below the noise"
             elif kind == "hopper?":
                 verdict, why = "possible", "repeating hopper that is neither Bluetooth-like nor DJI-like; could be RC, Zigbee or Bluetooth EDR"
             else:
                 verdict = "ruled out"
-                why = {"wifi": "20 MHz wide Wi-Fi shape, no 15 kHz fingerprint", "bluetooth": "narrow, constant-envelope bursts",
+                why = {"wifi": "20 MHz wide Wi-Fi shape, no drone fingerprint", "bluetooth": "narrow, constant-envelope bursts",
                        "other": "no repeating drone-like structure"}[kind]
-            out.append({"key": k, "label": LABEL[kind], "kind": kind, "verdict": verdict, "why": why, "bursts": c["n"],
+            out.append({"key": k, "label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else "") + LABEL[kind], "kind": kind, "strong": drone, "verdict": verdict, "why": why, "bursts": c["n"],
                         "freqs": sorted(c["freqs"], key=lambda q: -c["freqs"][q])[:8], "nfreq": len(c["freqs"]), "snr": med("snr"), "rho": med("rho"),
                         "ctrl": med("ctrl"), "us": med("us"), "bw": med("bw") / 1e6, "score": round(c["ev"], 1),
                         "per_window": round(c["ev"] / nwin, 1), "first": c["first"], "last": c["last"]})
         for k, e in self.ids.items():
             if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE"):
                 strong = e["class"] not in ("Wi-Fi", "BLE")
-                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or ''}", "kind": "id",
-                            "verdict": "DRONE" if strong and p.id_alarms else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
+                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}", "kind": "id", "strong": True,
+                            "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
                             "rho": 0, "ctrl": 0, "us": 0, "bw": 0, "score": 0, "per_window": 0, "first": e["first"], "last": e["last"],
-                            "why": "decoded identity with valid checksum" if strong else "MAC or network name belongs to a drone maker (weak evidence alone)"})
+                            "why": "decoded identity with valid checksum" if strong else "MAC address or network name belongs to a drone maker" + (", with sustained traffic" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
         o = {"DRONE": 0, "possible": 1, "ruled out": 2}
         return sorted(out, key=lambda q: (o[q["verdict"]], -q["score"], -q["bursts"]))

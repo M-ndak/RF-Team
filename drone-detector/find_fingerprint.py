@@ -1,6 +1,6 @@
 """Learn the signal structure of a drone the detector misses.
    python find_fingerprint.py "D:\\Drone Datasets\\file.dat"
-Lists burst types and any repeating OFDM symbol structure (put the values in scs_khz and cp_ratio)."""
+Lists burst types and any repeating OFDM symbol structure (put the values in custom_scs_khz and custom_cp_ratio)."""
 import sys
 import numpy as np
 from collections import defaultdict
@@ -59,7 +59,7 @@ def main(sid, seconds=0.5):
         k, base = fold_scan([y[:int(1.2e-3 * r)] for y, _ in l], r)
         print(f"\n{bw} MHz wide bursts, {np.median([b['dur'] for _, b in l]) * 1e6:.0f} us long (background match {base:.2f})")
         for v, us, ra in k:
-            print(f"   match {v:.2f}  scs_khz {1e3 / us:.3f}  cp_ratio about {ra:.4f}{'   <-- looks like a fingerprint' if v > .8 and v > base + .35 else ''}")
+            print(f"   match {v:.2f}  custom_scs_khz {1e3 / us:.3f}  custom_cp_ratio about {ra:.4f}{'   <-- looks like a fingerprint' if v > .8 and v > base + .35 else ''}")
 
 
 if __name__ == "__main__":

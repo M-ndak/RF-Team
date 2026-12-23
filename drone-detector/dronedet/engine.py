@@ -1,67 +1,149 @@
-"""Runs a recording through the detector block by block."""
+"""Runs a recording through the detector block by block, on several CPU cores when given a pool."""
 import time
+from collections import deque
+from multiprocessing import shared_memory
 import numpy as np
 from . import detector as D
+from . import droneid
+from .params import Params
 
 BLOCK = 0.1       # s
 CARRY = 1.2e-3    # s, so a burst cut by a block edge is seen whole next time
+COLS, ROWS = 50, 160
 
 
-def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_stop=lambda: False):
-    """returns summary dict; on_block(info) is called after each block when given"""
+def picture(raw, skip):
+    """spectrogram shrunk to COLS x ROWS, in dB, keeping the peaks"""
+    r = raw[skip:]
+    e = np.linspace(0, len(r), COLS + 1).astype(int)
+    h = np.linspace(0, r.shape[1], ROWS + 1).astype(int)
+    m = np.stack([r[a:max(a + 1, z)].max(0) for a, z in zip(e[:-1], e[1:])])
+    m = np.stack([m[:, a:max(a + 1, z)].max(1) for a, z in zip(h[:-1], h[1:])], 1)
+    return (10 * np.log10(m + 1e-12)).astype(np.float32)
+
+
+def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image):
+    """everything that can be done on one block alone. x starts with nt samples repeated from the block before."""
+    p = pd if isinstance(pd, Params) else Params(pd)
+    bs, im = D.find_bursts(x, fs, p, half, fl)
+    keep, weak, img = [], [], None
+    if im is None:
+        return keep, weak, img
+    T, budget = len(x) / fs, [p.dec_max_per_block]
+    for b in bs:
+        e = b["t"] + b["dur"]
+        if nt and e <= nt / fs - 3 * im[2]:
+            continue                                    # already handled in the previous block
+        if not last and e > T - 3 * im[2] and b["dur"] < CARRY * 0.8:
+            continue                                    # cut off: wait for the next block
+        keep.append(D.analyse(x, fs, fc, b, p, budget))
+    if p.dec_droneid and p.droneid_search:
+        have = [b["t"] for b in keep if any(f.get("type") == "DJI DroneID" for f in b["frames"])]
+        for t, f, z in droneid.search(x, fs, fc, half, p.droneid_search_min):
+            if t < nt / fs - 0.7e-3 or t + 0.7e-3 > T or t < 0 or any(abs(t - h) < 0.4e-3 for h in have):
+                continue
+            a, e = max(0, int((t - 1.2e-4) * fs)), int((t + 7.8e-4) * fs)
+            d, _ = droneid.decode(x[a:e], fs, f, p.turbo_iters, 0.12)
+            if d:
+                have.append(t)
+                keep.append({"t": t, "dur": 6.4e-4, "f": f, "bw": 9e6, "snr": 0., "us": 643., "rho": 0., "ctrl": 0., "ev": p.evidence_cap, "cv": 0., "kind": "drone_id",
+                             "fp": "ocusync", "zc": z, "frames": [d]})
+    if p.deep_scan and p.fp_ocusync:
+        step = int(0.02 * fs)
+        for k in range(nt, len(x) - step + 1, step * 2):    # half the time is enough for a steady signal
+            for f, ev, z, zc in D.deep_scan(x[k:k + step], fs, p, half):
+                if z >= p.deep_min_z and z - zc >= 2.0:
+                    weak.append({"kind": "drone_weak", "t": k / fs, "dur": .02, "f": f, "bw": 9e6, "ev": ev, "snr": 0., "rho": z, "ctrl": zc, "us": 2e4, "frames": []})
+    if want_image:
+        img = picture(im[0], int(nt / fs / im[2]))
+    return keep, weak, img
+
+
+def _remote(name, n, *a):
+    m = shared_memory.SharedMemory(name=name)
+    try:
+        x = np.ndarray((n,), np.complex64, m.buf).copy()
+    finally:
+        m.close()
+    return detect_block(x, *a)
+
+
+class _Now:
+    def __init__(self, v):
+        self.v = v
+
+    def result(self):
+        return self.v
+
+
+def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_stop=lambda: False, pool=None, workers=1):
+    """returns summary dict; on_block(info) is called after each block when given. Results don't depend on workers."""
     fs, tr = src.fs, D.Tracker(p)
     a0, a1 = int(start * fs), int((stop or src.duration) * fs)
-    tail = np.zeros(0, np.complex64)
     W = p.window_ms / 1e3
     if (a1 - a0) / fs < 1.5 * W * p.confirm_m:        # clip too short for the M-of-N rule
         tr.m = 1
-    pend, weak, wi, t_run = [], [], 0, time.time()
-    done, state = start, {}
-    for i, blk in src.blocks(int(BLOCK * fs), a0, a1):
-        if should_stop():
-            break
-        x = np.concatenate([tail, blk])
-        t0 = (i - len(tail)) / fs
-        x = x - x.mean()
-        nt = len(tail)
-        bs, im = D.find_bursts(x, fs, p, src.half, state)
-        T = len(x) / fs
-        budget = [p.dec_max_per_block]
-        keep = []
-        last = i + len(blk) >= min(a1, src.n)
-        for b in bs:
-            e = b["t"] + b["dur"]
-            if nt and e <= nt / fs - 3 * im[2]:
-                continue                                    # already handled in the previous block
-            if not last and e > T - 3 * im[2] and b["dur"] < CARRY * 0.8:
-                continue                                    # cut off: wait for the next block
-            D.analyse(x, fs, src.fc, b, p, budget)
-            keep.append(b)
-            tr.add(b, t0, src.fc)
-            b["at"] = t0 + b["t"]
-            pend.append(b)
-        if p.deep_scan and p.scs_khz == 15:
-            step = int(0.02 * fs)
-            for k in range(nt, len(x) - step + 1, step * 2):   # half the time is enough for a steady signal
-                for f, ev, z, zc in D.deep_scan(x[k:k + step], fs, p, src.half):
-                    if z >= p.deep_min_z and z - zc >= 2.0:
-                        w = {"kind": "drone_weak", "t": k / fs, "at": t0 + k / fs, "dur": .02, "f": f, "bw": 9e6, "ev": ev, "snr": 0., "rho": z,
-                             "ctrl": zc, "us": 2e4, "frames": []}
-                        weak.append(w)
-                        tr.add(w, t0, src.fc)
-        done = (i + len(blk)) / fs
+    t_run, S = time.time(), {"done": start, "wi": 0, "pend": [], "weak": []}
+    jobs = deque()
+
+    def finish():
+        i, n, t0, last, mem, fut = jobs.popleft()
+        try:
+            keep, weak, img = fut.result()
+        finally:
+            if mem:
+                mem.close()
+                mem.unlink()
+        for l, dst in ((keep, S["pend"]), (weak, S["weak"])):
+            for b in l:
+                b["at"] = t0 + b["t"]
+                tr.add(b, t0, src.fc)
+                dst.append(b)
+        S["done"] = done = (i + n) / fs
         neww = []
-        while start + (wi + 1) * W <= done + 1e-6 or (last and (wi == 0 or start + wi * W + W / 2 <= done)):
-            w0, w1 = start + wi * W, start + (wi + 1) * W
-            neww.append(tr.close_window(w0, w1, [b for b in pend if w0 <= b["at"] < w1], [b for b in weak if w0 <= b["at"] < w1]))
-            pend = [b for b in pend if b["at"] >= w1]
-            weak = [b for b in weak if b["at"] >= w1]
-            wi += 1
+        while start + (S["wi"] + 1) * W <= done + 1e-6 or (last and (S["wi"] == 0 or start + S["wi"] * W + W / 2 <= done)):
+            w0, w1 = start + S["wi"] * W, start + (S["wi"] + 1) * W
+            neww.append(tr.close_window(w0, w1, [b for b in S["pend"] if b["at"] < w1], [b for b in S["weak"] if b["at"] < w1]))
+            S["pend"] = [b for b in S["pend"] if b["at"] >= w1]
+            S["weak"] = [b for b in S["weak"] if b["at"] >= w1]
+            S["wi"] += 1
         if on_block:
-            on_block({"t0": i / fs, "t1": done, "image": im if want_image else None, "offset": nt / fs, "bursts": keep, "windows": neww,
-                      "tracker": tr, "speed": (done - start) / max(1e-6, time.time() - t_run)})
-        tail = blk[-int(CARRY * fs):]
-        if last:
-            break
+            on_block({"t0": i / fs, "t1": done, "image": img, "bursts": keep, "windows": neww, "tracker": tr,
+                      "speed": (done - start) / max(1e-6, time.time() - t_run)})
+
+    tail, state = np.zeros(0, np.complex64), {}
+    try:
+        for i, blk in src.blocks(int(BLOCK * fs), a0, a1):
+            if should_stop():
+                break
+            x = np.concatenate([tail, blk])
+            x -= x.mean()
+            nt, last = len(tail), i + len(blk) >= min(a1, src.n)
+            fl = D.noise_floor(x, fs, p, src.half, state) if len(x) / fs > 2e-3 else None
+            a = (nt, last, fs, src.fc, src.half, dict(p), fl, want_image)
+            mem = None
+            if pool and workers > 1:
+                mem = shared_memory.SharedMemory(create=True, size=x.nbytes)
+                np.ndarray(x.shape, np.complex64, mem.buf)[:] = x
+                fut = pool.submit(_remote, mem.name, len(x), *a)
+            else:
+                fut = _Now(detect_block(x, *a))
+            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut))
+            while jobs and (len(jobs) > workers + 1 or not mem or (jobs[0][5].done() if mem else True)):
+                finish()
+            tail = blk[-int(CARRY * fs):].copy()
+            if last:
+                break
+        while jobs and not should_stop():
+            finish()
+    finally:
+        for j in jobs:
+            if j[4]:
+                try:
+                    j[5].result(30)
+                except Exception:
+                    pass
+                j[4].close()
+                j[4].unlink()
     return {"windows": tr.win, "candidates": tr.candidates(), "ids": tr.ids, "alarm": any(w["alarm"] for w in tr.win),
-            "seconds": done - start, "took": time.time() - t_run}
+            "seconds": S["done"] - start, "took": time.time() - t_run}

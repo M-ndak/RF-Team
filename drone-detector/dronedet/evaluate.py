@@ -1,9 +1,6 @@
 """Batch scoring: runs many recordings and works out detection rate, false alarms and accuracy."""
 import csv
 import math
-import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from .params import Params
 
 
 def wilson(k, n, z=1.96):
@@ -14,27 +11,6 @@ def wilson(k, n, z=1.96):
     c = (p + z * z / (2 * n)) / d
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
     return (max(0.0, c - h), min(1.0, c + h))
-
-
-def job(a):
-    sid, params, seconds, over, truth = a
-    os.environ["OMP_NUM_THREADS"] = "1"
-    from . import iqio, engine
-    lab = iqio.label(sid)
-    if truth is not None:
-        lab["truth"] = truth
-    r = {"id": sid, "name": os.path.basename(sid.replace("\\", "/")), **lab}
-    try:
-        s = iqio.Source(sid, **over)
-        o = engine.run(s, Params(params), 0, min(seconds or s.duration, s.duration))
-        r.update(windows=[(w["score"], w["n"], bool(w["hit"]), w["id"], w["mac"], w["alarm"]) for w in o["windows"]], alarm=o["alarm"], seconds=o["seconds"], took=o["took"],
-                 peak=max([w["score"] for w in o["windows"]] + [0]),
-                 ids=[{"key": k, **{q: e.get(q) for q in ("class", "n", "model", "vendor", "ssid", "serial")}} for k, e in o["ids"].items()
-                      if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE")],
-                 macs=sum(e["class"] in ("Wi-Fi", "BLE") for e in o["ids"].values()))
-    except Exception as x:
-        r["error"] = f"{type(x).__name__}: {x}"
-    return r
 
 
 def rule(wins, p, min_score):
@@ -49,6 +25,7 @@ def rule(wins, p, min_score):
 
 
 def metrics(res, p, min_score=None):
+    """min_score: re-apply the alarm rule in p with this evidence level instead of using the recorded alarms"""
     tp = fn = fp = tn = 0
     ftp = ffn = ffp = ftn = 0
     neg_s, events = 0.0, 0
@@ -103,22 +80,8 @@ def sweep(res, p, grid=(1, 3, 5, 8, 12, 18, 25, 35, 50, 70, 100, 150, 200)):
     return out
 
 
-def run_batch(ids, params, seconds=0, workers=2, on_result=None, should_stop=lambda: False, over=None, truth=None):
-    res = []
-    with ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
-        fs = [ex.submit(job, (i, params, seconds, over or {}, (truth or {}).get(i))) for i in ids]
-        for f in as_completed(fs):
-            if should_stop():
-                for q in fs:
-                    q.cancel()
-                break
-            if f.cancelled():
-                continue
-            r = f.result()
-            res.append(r)
-            if on_result:
-                on_result(r)
-    return res
+def pack(w):
+    return (w["score"], w["n"], bool(w["hit"]), w["id"], w["mac"], w["alarm"])
 
 
 def save_csv(res, path):

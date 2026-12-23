@@ -92,6 +92,28 @@ def label(name):
     return {"truth": None, "drone": "?", "interference": "unknown", "mode": "", "set": "other"}
 
 
+def splits(ids):
+    """"dev": recordings that were looked at while building the detector. "test": reserved, never opened during
+    development, so results on them are honest. Fixed on 2026-12-23, before v1.0.0 was tuned."""
+    keys = {}
+    for i in ids:
+        if ".h5#" in i:
+            keys.setdefault(i.split("#")[0], []).append(i)
+    first = {k for v in keys.values() for k in sorted(v)[:90]}
+    out = {}
+    for i in ids:
+        l, u = label(i), i.replace("\\", "/").upper()
+        if l["set"] == "NIST":
+            out[i] = "dev" if i in first or ".h5#" not in i else "test"
+        elif l["set"] == "DroneDetect":
+            b = os.path.basename(u)
+            seen = b.startswith(("AIR", "DIS")) or re.search(r"_0[01]\.", b) or "TEST_CLIPS" in u or "MSPS" in u
+            out[i] = "dev" if l["interference"] == "Bluetooth" and seen and not b.startswith("PHA") else "test"
+        else:
+            out[i] = "other"
+    return out
+
+
 def guess(name):
     """(fs, fc, passband half-width)"""
     if label(name)["set"] == "DroneDetect":

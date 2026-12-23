@@ -10,13 +10,14 @@ import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np
-from dronedet import engine, evaluate, iqio
+from dronedet import __version__, engine, evaluate, iqio
 from dronedet.params import Params, SPEC
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(ROOT, "settings.json")
-ROWS = 160
+CORES = max(1, min(8, (os.cpu_count() or 2) - 1))
 
 
 def clean(o):
@@ -33,11 +34,26 @@ def clean(o):
 
 class Player:
     def __init__(self):
-        self.lock, self.gen, self.th = threading.Lock(), 0, None
+        self.lock, self.gen, self.th, self.pool = threading.Lock(), 0, None, None
+        self.tr = None
         self.reset()
 
     def reset(self):
-        self.st = {"state": "idle", "blocks": [], "windows": [], "candidates": [], "ids": {}, "info": {}, "speed": 0, "pos": 0}
+        self.st = {"state": "idle", "blocks": [], "windows": [], "candidates": [], "ids": {}, "features": [], "info": {}, "speed": 0, "pos": 0}
+
+    def cores(self, n):
+        """start the worker processes once and keep them, because starting them is slow"""
+        n = max(1, min(int(n or CORES), 16))
+        if n == 1:
+            return None, 1
+        if self.pool is None or self.pool[1] != n or getattr(self.pool[0], "_broken", False):
+            if self.pool:
+                self.pool[0].shutdown(wait=False)
+            if os.name == "posix":                      # one shared memory tracker for parent and workers
+                from multiprocessing import resource_tracker
+                resource_tracker.ensure_running()
+            self.pool = (ProcessPoolExecutor(n), n)
+        return self.pool
 
     def stop(self):
         self.gen += 1
@@ -55,17 +71,8 @@ class Player:
         pace, t0 = float(q.get("pace") or 0), time.time()
 
         def block(i):
-            raw, f, dt, nt = i["image"] if i["image"] else (None, None, None, None)
-            b = {"t0": i["t0"], "t1": i["t1"]}
-            if raw is not None:
-                k = int(i["offset"] / dt)
-                r = raw[k:]
-                cols = 50
-                e = np.linspace(0, len(r), cols + 1).astype(int)
-                m = np.stack([r[a:max(a + 1, z)].max(0) for a, z in zip(e[:-1], e[1:])])
-                h = np.linspace(0, m.shape[1], ROWS + 1).astype(int)
-                m = np.stack([m[:, a:max(a + 1, z)].max(1) for a, z in zip(h[:-1], h[1:])], 1)
-                d = 10 * np.log10(m + 1e-12)
+            b, d = {"t0": i["t0"], "t1": i["t1"]}, i["image"]
+            if d is not None:
                 if not hasattr(block, "lo"):
                     block.lo = float(np.percentile(d, 5))
                 b["img"] = base64.b64encode(np.clip((d - block.lo + 2) * 4.6, 0, 255).astype(np.uint8).tobytes()).decode()
@@ -75,7 +82,8 @@ class Player:
                 self.st["blocks"].append(b)
                 self.st["windows"] += i["windows"]
                 self.st["candidates"] = i["tracker"].candidates()
-                self.st["ids"] = dict(i["tracker"].ids)
+                self.st["ids"], self.tr = dict(i["tracker"].ids), i["tracker"]
+                self.st["features"] = i["tracker"].features()
                 self.st["speed"], self.st["pos"] = i["speed"], i["t1"]
             if pace:
                 time.sleep(max(0, (i["t1"] - float(q.get("start") or 0)) / pace - (time.time() - t0)))
@@ -83,7 +91,7 @@ class Player:
         def work():
             try:
                 stop = q.get("stop") or None
-                r = engine.run(src, p, float(q.get("start") or 0), stop, block, True, lambda: self.gen != g)
+                r = engine.run(src, p, float(q.get("start") or 0), stop, block, True, lambda: self.gen != g, *self.cores(q.get("cores")))
                 with self.lock:
                     self.st.update(state="done" if self.gen == g else "stopped", candidates=r["candidates"], ids=r["ids"], alarm=r["alarm"])
             except Exception as x:
@@ -99,34 +107,68 @@ class Player:
 
 
 class Evaluator:
+    """scores many recordings, one after the other on all cores, so the numbers move with every decision window"""
+
     def __init__(self):
-        self.res, self.state, self.n, self.halt, self.p, self.t0 = [], "idle", 0, False, Params(), 0
-        self.err = ""
+        self.res, self.state, self.n, self.halt, self.p, self.t0, self.err, self.now, self.sec, self.total = [], "idle", 0, False, Params(), 0, "", "", 0., 1.
 
     def start(self, q):
         if self.state == "running":
             return
-        self.res, self.state, self.n, self.halt, self.p, self.t0, self.err = [], "running", len(q["ids"]), False, Params(q.get("params")), time.time(), ""
+        PLAYER.stop()
+        ids, secs = q["ids"], float(q.get("seconds") or 0)
+        self.res, self.state, self.n, self.halt, self.p, self.t0, self.err, self.sec = [], "running", len(ids), False, Params(q.get("params")), time.time(), "", 0.
+        self.total = len(ids) * (secs or 2.)
+        pool, n = PLAYER.cores(q.get("cores"))
+
+        def one(sid):
+            r = {"id": sid, "name": os.path.basename(sid.replace("\\", "/")), **iqio.label(sid), "windows": [], "alarm": False, "seconds": 0., "peak": 0, "ids": [], "macs": 0}
+            self.now = r["name"]
+            self.res.append(r)
+            base = self.sec
+            try:
+                s = iqio.Source(sid)
+                stop = min(secs or s.duration, s.duration)
+
+                def block(i):
+                    r["windows"] = r["windows"] + [evaluate.pack(w) for w in i["windows"]]
+                    r["seconds"], self.sec = i["t1"], base + i["t1"]
+                    r["alarm"], r["peak"] = any(w[5] for w in r["windows"]), max([w[0] for w in r["windows"]] + [0])
+                o = engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
+                r["ids"] = [{"key": k, "class": e["class"], "vendor": e.get("vendor")} for k, e in o["ids"].items() if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE")]
+                r["macs"] = sum(e["class"] in ("Wi-Fi", "BLE") for e in o["ids"].values())
+            except Exception as x:
+                traceback.print_exc()
+                r["error"] = f"{type(x).__name__}: {x}"
 
         def work():
             try:
-                evaluate.run_batch(q["ids"], q.get("params"), float(q.get("seconds") or 0), int(q.get("workers") or 2), self.res.append, lambda: self.halt,
-                                   truth=q.get("truth"))
-                os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
-                base = os.path.join(ROOT, "results", time.strftime("%Y%m%d_%H%M%S"))
-                evaluate.save_csv(self.res, base + ".csv")
-                json.dump(clean({"params": dict(self.p), "metrics": evaluate.metrics(self.res, self.p)}), open(base + ".json", "w"), indent=1)
+                for sid in ids:
+                    if self.halt:
+                        break
+                    one(sid)
+                if any(r["windows"] for r in self.res):
+                    os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
+                    base = os.path.join(ROOT, "results", time.strftime("%Y%m%d_%H%M%S"))
+                    evaluate.save_csv(self.res, base + ".csv")
+                    with open(base + ".json", "w") as f:
+                        json.dump(clean({"version": __version__, "params": dict(self.p), "metrics": evaluate.metrics(self.res, self.p)}), f, indent=1)
                 self.state = "stopped" if self.halt else "done"
             except Exception as x:
                 traceback.print_exc()
                 self.state, self.err = "error", str(x)
         threading.Thread(target=work, daemon=True).start()
 
-    def view(self):
-        r = list(self.res)
-        return {"state": self.state, "done": len(r), "n": self.n, "elapsed": time.time() - self.t0, "error": self.err, "metrics": evaluate.metrics(r, self.p) if r else None,
-                "sweep": evaluate.sweep(r, self.p) if r else [],
-                "files": [{k: x.get(k) for k in ("id", "name", "truth", "drone", "mode", "interference", "alarm", "peak", "error", "ids", "macs")} for x in r]}
+    def view(self, params=None):
+        """with params, the alarm rule is re-applied to what was already measured, so sliders act at once"""
+        r = [x for x in list(self.res) if x["windows"] or x.get("error")]
+        p = Params({**self.p, **{k: params[k] for k in ("alarm_min_score", "alarm_min_bursts", "confirm_m", "confirm_n", "id_alarms", "mac_alarms") if k in params}}) if params else self.p
+        m = evaluate.metrics(r, p, None if p == self.p else p.alarm_min_score) if r else None
+        el = time.time() - self.t0
+        return {"state": self.state, "done": len(self.res) - (self.state == "running"), "n": self.n, "now": self.now, "elapsed": el, "sec": self.sec, "total": self.total,
+                "error": self.err, "metrics": m, "sweep": evaluate.sweep(r, p) if r else [], "rescored": p != self.p,
+                "files": [{**{k: x.get(k) for k in ("id", "name", "truth", "drone", "mode", "interference", "peak", "error")},
+                           "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 
 PLAYER, EVAL = Player(), Evaluator()
@@ -162,11 +204,13 @@ class H(BaseHTTPRequestHandler):
         if p == "/":
             return self.send(open(os.path.join(ROOT, "web", "index.html"), "rb").read(), ct="text/html; charset=utf-8")
         if p == "/api/spec":
-            return self.send({"spec": SPEC, "settings": load_settings(), "cpus": os.cpu_count(), "folder": ARGS.folder})
+            return self.send({"spec": SPEC, "settings": load_settings(), "cpus": os.cpu_count(), "cores": CORES, "version": __version__, "folder": ARGS.folder})
         if p == "/api/state":
             return self.send(PLAYER.view(int(q.split("=")[-1] or 0)))
-        if p == "/api/eval":
-            return self.send(EVAL.view())
+        if p == "/api/features.csv":
+            head = "time_s,signal,freq_mhz,bandwidth_mhz,length_us,snr_db,envelope_cv,papr_db,kurtosis,spectral_flatness,freq_deviation_khz,pattern_match,wrong_timing_match,evidence,pattern"
+            rows = PLAYER.tr.rows if PLAYER.tr else []
+            return self.send("\n".join([head] + [",".join(f"{v:.6g}" if isinstance(v, float) else str(v) for v in r) for r in list(rows)]).encode(), ct="text/csv")
         self.send({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -178,13 +222,18 @@ class H(BaseHTTPRequestHandler):
                 if not os.path.isdir(q["folder"]):
                     return self.send({"error": "That folder doesn't exist."}, 400)
                 f = iqio.scan(q["folder"])
-                return self.send({"files": [{"id": i, "name": os.path.relpath(i, q["folder"]), "guess": iqio.guess(i), **iqio.label(i)} for i in f]})
+                sp = iqio.splits(f)
+                return self.send({"files": [{"id": i, "name": os.path.relpath(i, q["folder"]), "split": sp[i], "guess": iqio.guess(i), **iqio.label(i)} for i in f]})
             if self.path == "/api/play":
+                if EVAL.state == "running":
+                    return self.send({"error": "The accuracy test is running. Stop it first."}, 400)
                 PLAYER.play(q)
             elif self.path == "/api/stop":
                 PLAYER.gen += 1
             elif self.path == "/api/eval":
                 EVAL.start(q)
+            elif self.path == "/api/evalview":
+                return self.send(EVAL.view(q.get("params")))
             elif self.path == "/api/evalstop":
                 EVAL.halt = True
             elif self.path == "/api/settings":

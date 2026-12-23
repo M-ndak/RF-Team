@@ -8,7 +8,7 @@ import re
 import struct
 import numpy as np
 from functools import lru_cache
-from .dsp import extract
+from .dsp import extract, spectrum_of
 
 FS = 15.36e6
 N = 1024
@@ -201,9 +201,53 @@ def zc_score(y):
     return float(r[i]), i
 
 
+CHANNELS = [2399.5e6, 2414.5e6, 2429.5e6, 2444.5e6, 2459.5e6, 2474.5e6, 5741.5e6, 5756.5e6, 5776.5e6, 5796.5e6, 5816.5e6, 5831.5e6]
+
+
+@lru_cache(None)
+def _zc_half(root):
+    X = np.zeros(512, np.complex64)
+    k = BINS[np.abs(BINS) <= 230]
+    X[k % 512] = zc_freq(root)[np.abs(BINS) <= 230]
+    t = np.fft.ifft(X)
+    return (t / np.sqrt(np.sum(np.abs(t) ** 2))).astype(np.complex64)
+
+
+def search(x, fs, fc, half, min_match=0.2, spectrum=None):
+    """matched filter for both sync symbols on every known channel in view.
+    Returns [(burst start s, channel offset Hz, match)]"""
+    from scipy import fft as sfft
+    out, r = [], 7.68e6
+    X = None
+    for ch in CHANNELS:
+        f = ch - fc
+        if abs(f) + 4.6e6 > half:
+            continue
+        X = spectrum if spectrum is not None else spectrum_of(x) if X is None else X
+        y = extract(x, fs, f, 6.9e6, r, X).astype(np.complex64)
+        if len(y) < 5000:
+            continue
+        m = sfft.next_fast_len(len(y) + 512)
+        F = sfft.fft(y, m)
+        e = np.r_[0, np.cumsum(np.abs(y).astype(np.float64) ** 2)]
+        e = np.sqrt(np.maximum(e[512:] - e[:-512], 1e-20 + e[-1] / len(y) * 512 * 1e-3))
+        c = [np.abs(sfft.ifft(F * np.conj(sfft.fft(_zc_half(q), m)))[:len(e)]) / e for q in (600, 147)]
+        d = 2 * (512 + 36)
+        # carrier error shifts the two peaks slightly differently: allow a few samples
+        from scipy.ndimage import maximum_filter1d
+        j = np.minimum(c[0][:-d], maximum_filter1d(c[1], 9)[d:])
+        for _ in range(6):
+            i = int(np.argmax(j))
+            if j[i] < min_match:
+                break
+            out.append((i / r - 3 * 71.4e-6, f, float(j[i])))
+            j[max(0, i - 6000):i + 6000] = 0
+    return out
+
+
 def decode(x, fs, f_offset, iters=6, min_zc=0.25):
     """x: IQ around one burst (with a little margin). Returns (result|None, zc_score)."""
-    y = extract(x, fs, f_offset, 10.4e6, FS)
+    y = extract(x, fs, f_offset, 10.4e6, FS).astype(np.complex128)
     # fractional CFO from cyclic prefixes
     p = y[N:] * np.conj(y[:-N])
     best = (0.0, 0, 0, 0.0)
