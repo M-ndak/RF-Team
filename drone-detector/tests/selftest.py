@@ -6,7 +6,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [R, os.path.join(R, "tests")]
 import numpy as np
 import synth as S
-from dronedet import ble, engine, iqio, wifi
+from dronedet import ble, engine, iqio, live, wifi
 from dronedet.params import Params
 
 bad = 0
@@ -43,6 +43,23 @@ if __name__ == "__main__":
             b = mk()
             x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
         check(n, engine.run(Mem(x, fs), Params())["alarm"] == want)
+    class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
+        def open(s):
+            s.k = 0
+
+        def close(s):
+            pass
+
+        def grab(s, fc, n):
+            s.k += 1
+            x = S.noise(n, .3, s.k)
+            if s.k <= 40:
+                for t in (.004, .016, .028, .040):
+                    x = S.place(x, S.lte_burst(72, 7, rng), 15.36e6, s.fs, t, rng.uniform(-8e6, 8e6), .5)
+            return x.astype(np.complex64)
+    seen = []
+    engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 13)
+    check("Live scan: alarm starts, then clears after the drone leaves", any(seen[:7]) and not any(seen[-3:]))
     for p in sorted(glob.glob(os.path.join(R, "test_clips", "*"))):
         t = iqio.label(p)["truth"]
         if t is not None:

@@ -2,6 +2,18 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v1.1.0 (2026-12-24)
+
+### Added
+- Live reception from an ADALM-Pluto, scanning 2404-2484 MHz or staying on one channel
+- Simulated Pluto that replays a recording as if live
+- Alarm log with start and end times, a too-strong-signal warning, and live accuracy when you say what is really there
+- `install_pluto.bat`, which pins the Python driver that matches libiio 0.x
+
+### Known limits
+- Tested with Analog Devices' Pluto emulator, not yet with a physical Pluto
+- Received in snapshots because of USB 2.0, so short events can be missed
+
 ## v1.0.0 (2026-12-23)
 
 ### Added

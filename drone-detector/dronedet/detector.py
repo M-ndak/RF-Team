@@ -377,7 +377,7 @@ class Tracker:
             g = {}
             for b in bursts:
                 if b["kind"] == "hopper?":
-                    g.setdefault(self._key(b), []).append(round(b["f"] / 1e6))
+                    g.setdefault(self._key(b), []).append(round(b.get("fabs", b["f"]) / 1e6))
             hop = max([len(v) for v in g.values() if len(v) >= p.hop_min_count and len(set(v)) >= p.hop_min_freqs] or [0])
         score, n = s1 + s2, n1 + n2
         hit = (score >= p.alarm_min_score and n >= p.alarm_min_bursts) or hop > 0
@@ -388,6 +388,20 @@ class Tracker:
              "alarm": alarm}
         self.win.append(w)
         return w
+
+    def trim(self, before):
+        """live mode: forget what is older than this, so an alarm can clear and memory stays small"""
+        self.c = {k: c for k, c in self.c.items() if c["last"] >= before}
+        self.ids = {k: e for k, e in self.ids.items() if e["last"] >= before}
+        while self.win and self.win[0]["t1"] < before:
+            self.win.pop(0)
+        for c in self.c.values():
+            if len(c["t"]) > 6000:
+                for n in ("t", "seq", "cv", "papr", "kurt", "flat", "fdev", "snr", "rho", "ctrl", "us", "bw"):
+                    c[n] = c[n][-3000:]
+        self.hist, self.mac = self.hist[-100:], self.mac[-100:]
+        if len(self.rows) >= 50000:
+            self.rows = self.rows[-25000:]
 
     def features(self):
         """one row per signal type: median burst features plus how it behaves over time"""

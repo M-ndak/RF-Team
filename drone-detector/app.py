@@ -12,7 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
-from dronedet import __version__, engine, evaluate, iqio
+from dronedet import __version__, engine, evaluate, iqio, live
 from dronedet.params import Params, SPEC
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +40,7 @@ class Player:
 
     def reset(self):
         self.st = {"state": "idle", "blocks": [], "windows": [], "candidates": [], "ids": {}, "features": [], "info": {}, "speed": 0, "pos": 0}
+        self.base = 0
 
     def cores(self, n):
         """start the worker processes once and keep them, because starting them is slow"""
@@ -60,18 +61,57 @@ class Player:
         if self.th and self.th.is_alive():
             self.th.join(20)
 
+    def source(self, q):
+        """a recording, a Pluto, or a recording pretending to be a Pluto"""
+        if not q.get("live"):
+            s = iqio.Source(q["id"], q.get("fs"), q.get("fc"), q.get("half"), q.get("fmt"))
+            return s, iqio.label(q["id"])
+        L = q["live"]
+        fs, dwell = float(L.get("fs") or 20e6), min(max(float(L.get("dwell") or .05), .02), .2)
+        if not 3e6 <= fs <= 61.44e6:
+            raise ValueError("The sample rate must be 3 to 61.44 MS/s.")
+        plan = live.SCAN if L.get("scan") else [float(L.get("fc") or 2437e6)]
+        if not all(325e6 <= f <= 3.8e9 for f in plan):
+            raise ValueError("A Pluto tunes from 325 to 3800 MHz.")
+        t = {"drone": 1, "clean": 0}.get(L.get("truth"))
+        if L.get("sim"):
+            if not q.get("id"):
+                raise ValueError("Pick a recording to replay first.")
+            r = iqio.Source(q["id"])
+            return live.SimSource(r, plan, fs, dwell), iqio.label(q["id"])
+        s = live.PlutoSource(L.get("uri") or "ip:192.168.2.1", plan, fs, dwell, float(L.get("gain") if L.get("gain") is not None else 50), bool(L.get("auto")))
+        return s, {"truth": t, "drone": "a drone is flying" if t else "", "set": "live"}
+
+    def log(self, i):
+        """alarm start and end times, kept in results/live_log.csv"""
+        for w in i["windows"]:
+            if w["alarm"] != self.on:
+                self.on = w["alarm"]
+                c = [x["label"] for x in i["tracker"].candidates() if x["verdict"] == "DRONE"]
+                e = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "event": "alarm" if self.on else "clear", "score": w["score"], "what": "; ".join(dict.fromkeys(c)) if self.on else ""}
+                self.st["events"] = ([e] + self.st.get("events", []))[:50]
+                if not self.st["info"].get("sim"):
+                    os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
+                    f = os.path.join(ROOT, "results", "live_log.csv")
+                    new = not os.path.exists(f)
+                    with open(f, "a", encoding="utf8") as h:
+                        h.write(("time,event,evidence,what\n" if new else "") + f"{e['time']},{e['event']},{e['score']},\"{e['what']}\"\n")
+
     def play(self, q):
         self.stop()
         g = self.gen
         p = Params(q.get("params"))
-        src = iqio.Source(q["id"], q.get("fs"), q.get("fc"), q.get("half"), q.get("fmt"))
+        src, lab = self.source(q)
+        lv = bool(q.get("live"))
         self.reset()
-        self.st.update(state="playing", info={"id": q["id"], "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
-                                              **iqio.label(q["id"])})
+        self.on = False
+        self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
+                                              "plan": getattr(src, "plan", [src.fc]), "sweep": getattr(src, "dwell", 0) * len(getattr(src, "plan", [])), "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
+                                              **lab})
         pace, t0 = float(q.get("pace") or 0), time.time()
 
         def block(i):
-            b, d = {"t0": i["t0"], "t1": i["t1"]}, i["image"]
+            b, d = {"t0": i["t0"], "t1": i["t1"], "fc": i["fc"]}, i["image"]
             if d is not None:
                 if not hasattr(block, "lo"):
                     block.lo = float(np.percentile(d, 5))
@@ -81,29 +121,37 @@ class Player:
             with self.lock:
                 self.st["blocks"].append(b)
                 self.st["windows"] += i["windows"]
+                if lv:                                  # keep a long live session small
+                    self.st["windows"] = self.st["windows"][-200:]
+                    if len(self.st["blocks"]) > 400:
+                        self.base += 200
+                        del self.st["blocks"][:200]
+                    self.st["rx"] = {"coverage": src.coverage, "clip": src.clip, "gain": src.gain, "fc": i["fc"]}
+                    self.log(i)
                 self.st["candidates"] = i["tracker"].candidates()
                 self.st["ids"], self.tr = dict(i["tracker"].ids), i["tracker"]
                 self.st["features"] = i["tracker"].features()
                 self.st["speed"], self.st["pos"] = i["speed"], i["t1"]
-            if pace:
+            if pace and not lv:
                 time.sleep(max(0, (i["t1"] - float(q.get("start") or 0)) / pace - (time.time() - t0)))
 
         def work():
             try:
                 stop = q.get("stop") or None
-                r = engine.run(src, p, float(q.get("start") or 0), stop, block, True, lambda: self.gen != g, *self.cores(q.get("cores")))
+                r = engine.run(src, p, 0. if lv else float(q.get("start") or 0), None if lv else stop, block, True, lambda: self.gen != g, *self.cores(q.get("cores")))
                 with self.lock:
                     self.st.update(state="done" if self.gen == g else "stopped", candidates=r["candidates"], ids=r["ids"], alarm=r["alarm"])
             except Exception as x:
                 traceback.print_exc()
-                self.st.update(state="error", error=f"{type(x).__name__}: {x}")
+                self.st.update(state="error", error=str(x) if isinstance(x, live.LiveError) else f"{type(x).__name__}: {x}")
         self.th = threading.Thread(target=work, daemon=True)
         self.th.start()
 
     def view(self, since):
         with self.lock:
             s = self.st
-            return {**{k: v for k, v in s.items() if k != "blocks"}, "blocks": s["blocks"][since:since + 12], "total": len(s["blocks"])}
+            return {**{k: v for k, v in s.items() if k != "blocks"}, "blocks": s["blocks"][max(0, since - self.base):max(0, since - self.base) + 12], "first": max(since, self.base),
+                    "total": self.base + len(s["blocks"])}
 
 
 class Evaluator:
@@ -228,6 +276,9 @@ class H(BaseHTTPRequestHandler):
                 if EVAL.state == "running":
                     return self.send({"error": "The accuracy test is running. Stop it first."}, 400)
                 PLAYER.play(q)
+            elif self.path == "/api/pluto":
+                PLAYER.stop()
+                return self.send(live.check(q.get("uri") or "ip:192.168.2.1"))
             elif self.path == "/api/stop":
                 PLAYER.gen += 1
             elif self.path == "/api/eval":
@@ -243,7 +294,7 @@ class H(BaseHTTPRequestHandler):
             self.send({"ok": True})
         except Exception as x:
             traceback.print_exc()
-            self.send({"error": f"{type(x).__name__}: {x}"}, 400)
+            self.send({"error": str(x) if isinstance(x, (live.LiveError, ValueError)) else f"{type(x).__name__}: {x}"}, 400)
 
 
 if __name__ == "__main__":

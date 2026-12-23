@@ -1,6 +1,6 @@
 # Drone detector test bench
 
-Plays raw IQ recordings through a 2.4 GHz drone detector. No SDR needed. See [CHANGELOG](../CHANGELOG.md) for versions.
+Detects drones at 2.4 GHz, live from an ADALM-Pluto SDR or from raw IQ recordings. See [CHANGELOG](../CHANGELOG.md) for versions.
 
 ## Run
 
@@ -13,6 +13,25 @@ Double-click `run_app.bat` (needs Python 3.10+). A page opens at http://127.0.0.
 | Features | 19 measurements for each signal, and a CSV of every burst |
 
 Other commands: `python tests/selftest.py` checks everything. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
+
+## Live from a Pluto
+
+1. Install the [USB driver](https://github.com/analogdevicesinc/plutosdr-m2k-drivers-win/releases/latest) and the libiio **0.x** Windows setup `.exe` from [libiio releases](https://github.com/analogdevicesinc/libiio/releases).
+2. Run `run_app.bat` once, then `install_pluto.bat`.
+3. Plug the Pluto into its middle USB port. In the app choose **Live Pluto**, press **Test**, then **Start live**.
+
+No Pluto yet? Tick **Simulate** to replay a recording as if it were live, with the same tuning, bandwidth and gaps.
+
+| Setting | Meaning |
+|---|---|
+| Channels | Scan hops over six centres covering 2404-2484 MHz. Stay on one listens to a single 18 MHz slice more often |
+| Gain | Start at 50 dB. Lower it if the app says the signal is too strong, raise it for range |
+| Snapshot | Length of each gap-free capture |
+| What's really there | Tell the app, and it scores its accuracy live |
+
+USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Each pass over the channels gives one decision. Alarm start and end times go to `results/live_log.csv`. The app only receives; it never transmits.
+
+The driver code was tested with Analog Devices' iio-emu Pluto emulator, not yet with a physical Pluto.
 
 ## Reserved test data
 

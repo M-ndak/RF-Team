@@ -9,6 +9,7 @@ from .params import Params
 
 BLOCK = 0.1       # s
 CARRY = 1.2e-3    # s, so a burst cut by a block edge is seen whole next time
+KEEP = 30.0       # s of received signal remembered in live mode
 COLS, ROWS = 50, 160
 
 
@@ -81,13 +82,16 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
     fs, tr = src.fs, D.Tracker(p)
     a0, a1 = int(start * fs), int((stop or src.duration) * fs)
     W = p.window_ms / 1e3
+    live = getattr(src, "live", False)
+    if live:                                          # one decision per pass over the channel plan
+        W = max(1, round(W / src.dwell / len(src.plan))) * src.dwell * len(src.plan)
     if (a1 - a0) / fs < 1.5 * W * p.confirm_m:        # clip too short for the M-of-N rule
         tr.m = 1
     t_run, S = time.time(), {"done": start, "wi": 0, "pend": [], "weak": []}
     jobs = deque()
 
     def finish():
-        i, n, t0, last, mem, fut = jobs.popleft()
+        i, n, t0, last, mem, fut, fc = jobs.popleft()
         try:
             keep, weak, img = fut.result()
         finally:
@@ -96,8 +100,8 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
                 mem.unlink()
         for l, dst in ((keep, S["pend"]), (weak, S["weak"])):
             for b in l:
-                b["at"] = t0 + b["t"]
-                tr.add(b, t0, src.fc)
+                b["at"], b["fabs"] = t0 + b["t"], fc + b["f"]
+                tr.add(b, t0, fc)
                 dst.append(b)
         S["done"] = done = (i + n) / fs
         neww = []
@@ -107,11 +111,13 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
             S["pend"] = [b for b in S["pend"] if b["at"] >= w1]
             S["weak"] = [b for b in S["weak"] if b["at"] >= w1]
             S["wi"] += 1
+        if live:
+            tr.trim(done - KEEP)
         if on_block:
-            on_block({"t0": i / fs, "t1": done, "image": img, "bursts": keep, "windows": neww, "tracker": tr,
+            on_block({"fc": fc, "t0": i / fs, "t1": done, "image": img, "bursts": keep, "windows": neww, "tracker": tr,
                       "speed": (done - start) / max(1e-6, time.time() - t_run)})
 
-    tail, state = np.zeros(0, np.complex64), {}
+    tail, states, steady = np.zeros(0, np.complex64), {}, not getattr(src, "auto", False)
     try:
         for i, blk in src.blocks(int(BLOCK * fs), a0, a1):
             if should_stop():
@@ -119,8 +125,9 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
             x = np.concatenate([tail, blk])
             x -= x.mean()
             nt, last = len(tail), i + len(blk) >= min(a1, src.n)
-            fl = D.noise_floor(x, fs, p, src.half, state) if len(x) / fs > 2e-3 else None
-            a = (nt, last, fs, src.fc, src.half, dict(p), fl, want_image)
+            fc = src.fc
+            fl = D.noise_floor(x, fs, p, src.half, states.setdefault(fc, {}) if steady else None) if len(x) / fs > 2e-3 else None
+            a = (nt, last or live, fs, fc, src.half, dict(p), fl, want_image)
             mem = None
             if pool and workers > 1:
                 mem = shared_memory.SharedMemory(create=True, size=x.nbytes)
@@ -128,10 +135,11 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
                 fut = pool.submit(_remote, mem.name, len(x), *a)
             else:
                 fut = _Now(detect_block(x, *a))
-            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut))
+            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc))
             while jobs and (len(jobs) > workers + 1 or not mem or (jobs[0][5].done() if mem else True)):
                 finish()
-            tail = blk[-int(CARRY * fs):].copy()
+            if not live:                              # snapshots don't join up, so nothing carries over
+                tail = blk[-int(CARRY * fs):].copy()
             if last:
                 break
         while jobs and not should_stop():
