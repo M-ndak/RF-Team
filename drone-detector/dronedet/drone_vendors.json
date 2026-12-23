@@ -1,0 +1,12 @@
+{
+ "oui": {
+  "60:60:1f": "DJI", "34:d2:62": "DJI", "48:1c:b9": "DJI", "e4:7a:2c": "DJI", "58:b8:58": "DJI", "04:a8:5a": "DJI",
+  "90:03:b7": "Parrot", "00:12:1c": "Parrot", "00:26:7e": "Parrot", "a0:14:3d": "Parrot", "90:3a:e6": "Parrot",
+  "38:1d:14": "Skydio"
+ },
+ "ssid_prefix": {
+  "TELLO-": "Ryze Tello", "RMTT-": "RoboMaster TT", "Spark-": "DJI Spark", "Mavic-": "DJI Mavic", "MavicAir-": "DJI Mavic Air",
+  "DJI-": "DJI", "ardrone": "Parrot AR.Drone", "ardrone2_": "Parrot AR.Drone 2", "Bebop": "Parrot Bebop", "DISCO": "Parrot Disco",
+  "ANAFI-": "Parrot Anafi", "Skydio-": "Skydio"
+ }
+}

@@ -1,0 +1,51 @@
+"""python tests/selftest.py  - checks every decoder and the detector on generated signals and any test_clips."""
+import glob
+import os
+import sys
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [R, os.path.join(R, "tests")]
+import numpy as np
+import synth as S
+from dronedet import ble, engine, iqio, wifi
+from dronedet.params import Params
+
+bad = 0
+
+
+def check(n, ok):
+    global bad
+    bad += not ok
+    print(("PASS  " if ok else "FAIL  ") + n)
+
+
+class Mem:
+    def __init__(s, x, fs):
+        s.x, s.fs, s.fc, s.half, s.n, s.duration = x, fs, 2437e6, fs / 2, len(x), len(x) / fs
+
+    def blocks(s, n, a, b):
+        for i in range(a, min(b, s.n), n):
+            yield i, s.x[i:min(i + n, b)].astype(np.complex64)
+
+
+if __name__ == "__main__":
+    fs = 30e6
+    for n, s, r in (("Wi-Fi OFDM beacon + MAC + Remote ID", S.ofdm6(S.beacon()), 20e6), ("Wi-Fi DSSS beacon + MAC + Remote ID", S.dsss1(S.beacon()), 22e6)):
+        x = S.place(S.noise(int(5e-3 * fs), .1), s, r, fs, 1e-3, 3.01e6)
+        f = wifi.decode_burst(x, fs, 3e6, 17e6)
+        check(n, bool(f) and f[0]["tx"] == "60:60:1f:11:22:33" and f[0]["remote_id"]["serial"].startswith("TEST"))
+    ad = bytes([30, 0x16, 0xFA, 0xFF, 0x0D, 1]) + S.rid_pack()[1][0]
+    f = ble.decode_burst(S.place(S.noise(int(2e-3 * fs), .1), S.ble_adv(ad), 8e6, fs, 1e-3, -11e6), fs, -11e6, 2426e6)
+    check("Bluetooth LE Remote ID", bool(f) and "remote_id" in f[0])
+    rng = np.random.default_rng(5)
+    for n, mk, want in (("DJI-style hopper raises an alarm", lambda: S.lte_burst(72, 7, rng), True), ("Bluetooth alone does not", lambda: None, False)):
+        x = S.noise(int(1.0 * fs), .3, 7)
+        for t in np.arange(.002, .99, .012):
+            b = mk()
+            x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
+        check(n, engine.run(Mem(x, fs), Params())["alarm"] == want)
+    for p in sorted(glob.glob(os.path.join(R, "test_clips", "*"))):
+        t = iqio.label(p)["truth"]
+        if t is not None:
+            check(os.path.basename(p) + (" -> drone" if t else " -> clean"), engine.run(iqio.Source(p), Params())["alarm"] == bool(t))
+    print("\nAll good" if not bad else f"\n{bad} problem(s)")
+    sys.exit(bool(bad))

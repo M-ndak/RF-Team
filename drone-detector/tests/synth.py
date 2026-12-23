@@ -1,0 +1,144 @@
+"""Signal generators used by the self test (independent modulators for each decoder)."""
+import struct, zlib
+import numpy as np
+from scipy.signal import resample_poly
+from dronedet import wifi, ble
+
+
+def fcs(p):
+    return p + zlib.crc32(p).to_bytes(4, "little")
+
+
+def rid_pack():
+    basic = bytes([0x02, 0x12]) + b"TEST1234567890ABCDEF" + b"\0" * 3
+    loc = bytes([0x12, 0x20, 90, 40, 0]) + struct.pack("<iiHHHBBHBx", int(18.52e7), int(73.85e7), 2100, 2200, 2160, 0, 0, 0, 0)
+    syst = bytes([0x42, 0]) + struct.pack("<ii", int(18.53e7), int(73.86e7)) + b"\0" * 15
+    m = [x[:25].ljust(25, b"\0") for x in (basic, loc, syst)]
+    return bytes([0xF2, 25, 3]) + b"".join(m), m
+
+
+def beacon(ssid=b"TELLO-TEST", src="60601f112233", rid=True):
+    a = bytes.fromhex(src)
+    b = b"\x80\0\0\0" + b"\xff" * 6 + a + a + b"\0\0" + b"\0" * 8 + b"\x64\0\x01\0" + bytes([0, len(ssid)]) + ssid + b"\x03\x01\x06"
+    if rid:
+        v = bytes.fromhex("fa0bbc0d") + b"\x01" + rid_pack()[0]
+        b += bytes([221, len(v)]) + v
+    return fcs(b)
+
+
+def _conv(b):
+    s = 0
+    o = []
+    for x in b:
+        r = (int(x) << 6) | s
+        o += [bin(r & 0o133).count("1") & 1, bin(r & 0o171).count("1") & 1]
+        s = r >> 1
+    return np.array(o)
+
+
+def ofdm6(psdu):
+    """802.11a 6 Mb/s at 20 MS/s"""
+    F = np.zeros(64, complex)
+    for k, v in {-24: 1, -20: -1, -16: 1, -12: -1, -8: -1, -4: 1, 4: -1, 8: -1, 12: 1, 16: 1, 20: 1, 24: 1}.items():
+        F[k % 64] = v * (1 + 1j) * np.sqrt(13 / 6)
+    st = np.fft.ifft(F) * 64 / np.sqrt(52)
+    lt = wifi.LTF_T
+    out = [np.tile(st, 3)[:160], lt[-32:], lt, lt]
+
+    def sym(bits, k):
+        X = np.zeros(64, complex)
+        inter = np.empty(48, int)
+        inter[wifi._deint(48, 1)] = bits
+        X[wifi.DATA % 64] = 2. * inter - 1
+        X[wifi.PIL % 64] = np.array([1, 1, 1, -1]) * wifi.PSEQ[k % 127]
+        t = np.fft.ifft(X) * 64 / np.sqrt(52)
+        return np.r_[t[-16:], t]
+    n = len(psdu)
+    sg = [1, 1, 0, 1, 0] + [(n >> i) & 1 for i in range(12)]
+    sg += [sum(sg) % 2] + [0] * 6
+    out.append(sym(_conv(sg), 0))
+    b = np.r_[np.zeros(16, int), np.unpackbits(np.frombuffer(psdu, np.uint8), bitorder="little"), np.zeros(6, int)]
+    ns = -(-len(b) // 24)
+    b = np.r_[b, np.zeros(ns * 24 - len(b), int)]
+    s = [1, 0, 1, 1, 1, 0, 1]
+    c = np.empty_like(b)
+    for i in range(len(b)):
+        f = s[-7] ^ s[-4]
+        s.append(f)
+        c[i] = b[i] ^ f
+    c[16 + 8 * n:22 + 8 * n] = 0
+    e = _conv(c)
+    for k in range(ns):
+        out.append(sym(e[48 * k:48 * k + 48], k + 1))
+    return np.concatenate(out)
+
+
+def dsss1(psdu):
+    """802.11b 1 Mb/s long preamble at 22 MS/s"""
+    us = len(psdu) * 8
+    h = [(v >> i) & 1 for v in (10, 0, us & 255, us >> 8) for i in range(8)]
+    crc = 0xFFFF
+    for x in h:
+        f = (crc >> 15) ^ x
+        crc = ((crc << 1) & 0xFFFF) ^ (0x1021 if f else 0)
+    crc ^= 0xFFFF
+    h += [(crc >> (15 - i)) & 1 for i in range(16)]
+    b = [1] * 128 + [(0xF3A0 >> i) & 1 for i in range(16)] + h + list(np.unpackbits(np.frombuffer(psdu, np.uint8), bitorder="little"))
+    s = [1, 1, 0, 1, 1, 0, 0]
+    ph, o = 1, []
+    for x in b:
+        c = int(x) ^ s[-4] ^ s[-7]
+        s.append(c)
+        ph *= -1 if c else 1
+        o.append(ph)
+    return np.kron(np.array(o, float), np.repeat(wifi.BARK, 2)).astype(complex)
+
+
+def ble_adv(ad, addr="c0ffee112233", ch=38):
+    """BLE 1M GFSK at 8 MS/s"""
+    p = bytes([0x42, 6 + len(ad)]) + bytes.fromhex(addr)[::-1] + ad
+    b = np.unpackbits(np.frombuffer(p, np.uint8), bitorder="little")
+    b = np.r_[b, ble._crc(b)].astype(np.uint8)
+    b = b ^ ble._white(ch, len(b))
+    b = np.r_[[0, 1] * 4, ble._AA, b]
+    f = np.repeat(2. * b - 1, 8)
+    g = np.exp(-0.5 * (np.arange(-12, 13) / 8 / 0.265) ** 2)
+    f = np.convolve(f, g / g.sum(), "same")
+    return np.exp(1j * np.cumsum(f) * 2 * np.pi * 250e3 / 8e6)
+
+
+def lte_burst(sc=72, nsym=7, rng=None, zc=False):
+    """15 kHz OFDM burst like DJI OcuSync, at 15.36 MS/s"""
+    rng = rng or np.random.default_rng(0)
+    o = []
+    for k in range(nsym):
+        X = np.zeros(1024, complex)
+        i = np.r_[-(sc // 2):0, 1:sc // 2 + 1] % 1024
+        X[i] = ((rng.integers(0, 2, len(i)) * 2 - 1) + 1j * (rng.integers(0, 2, len(i)) * 2 - 1))
+        t = np.fft.ifft(X) * 1024 / np.sqrt(2 * sc)
+        c = 80 if k % 7 == 0 else 72
+        o += [t[-c:], t]
+    return np.concatenate(o)
+
+
+def bt_burst(us=1250, rng=None):
+    rng = rng or np.random.default_rng(1)
+    f = np.repeat(2. * rng.integers(0, 2, us) - 1, 8)
+    g = np.exp(-0.5 * (np.arange(-12, 13) / 8 / 0.265) ** 2)
+    return np.exp(1j * np.cumsum(np.convolve(f, g / g.sum(), "same")) * 2 * np.pi * 160e3 / 8e6)
+
+
+def place(x, s, fs_s, fs, t0, f, amp=1.0):
+    """add signal s (rate fs_s) into x (rate fs) at t0 seconds, offset f Hz"""
+    from fractions import Fraction
+    r = Fraction(fs / fs_s).limit_denominator(2000)
+    y = resample_poly(s, r.numerator, r.denominator) if r != 1 else s
+    i = int(t0 * fs)
+    y = y[:max(0, len(x) - i)]
+    x[i:i + len(y)] += amp * y * np.exp(2j * np.pi * f * np.arange(len(y)) / fs)
+    return x
+
+
+def noise(n, sd=0.05, seed=0):
+    r = np.random.default_rng(seed)
+    return sd / np.sqrt(2) * (r.standard_normal(n) + 1j * r.standard_normal(n))

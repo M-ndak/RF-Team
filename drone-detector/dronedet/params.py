@@ -1,0 +1,62 @@
+"""Every tunable value, with range and help text. The app builds its controls from this list."""
+from dataclasses import dataclass, field
+
+# name, default, min, max, step, group, help
+SPEC = [
+ ("alarm_min_score", 25.0, 0, 200, 1, "Alarm rule", "Evidence one candidate needs inside the window before it raises an alarm. Raise for fewer false alarms."),
+ ("alarm_min_bursts", 3, 1, 50, 1, "Alarm rule", "Matching bursts needed inside the window."),
+ ("window_ms", 200, 50, 2000, 50, "Alarm rule", "Decision window. Each window gets one yes/no answer."),
+ ("confirm_m", 2, 1, 20, 1, "Alarm rule", "Alarm only if at least M ..."),
+ ("confirm_n", 3, 1, 20, 1, "Alarm rule", "... of the last N windows agree."),
+ ("id_alarms", True, 0, 1, 1, "Alarm rule", "A decoded DroneID or Remote ID raises an alarm at once."),
+ ("mac_alarms", False, 0, 1, 1, "Alarm rule", "A drone-maker MAC or network name alone raises an alarm. Off by default: it is weak evidence."),
+ ("hopper_alarms", False, 0, 1, 1, "Alarm rule", "Unknown frequency hoppers raise an alarm. Finds more drone types but causes more false alarms."),
+ ("cp_min_rho", 0.55, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum 15 kHz cyclic-prefix match (0-1). DJI bursts measured about 0.98, Bluetooth 0.2, Wi-Fi 0.05."),
+ ("cp_margin", 0.15, 0, 0.8, 0.01, "Drone fingerprint", "How far the match must beat the same test at deliberately wrong timings."),
+ ("scs_khz", 15.0, 1, 120, 0.001, "Drone fingerprint", "Subcarrier spacing to look for. 15 is DJI OcuSync. Use find_fingerprint.py to learn it for other drones."),
+ ("cp_ratio", 0.0703, 0.01, 0.3, 0.0001, "Drone fingerprint", "Cyclic-prefix length as a fraction of the symbol. 0.0703 is DJI OcuSync."),
+ ("cp_min_evidence", 5.0, 1, 30, 0.5, "Drone fingerprint", "Minimum significance per burst. 5 means odds of about 1 in 100,000 by chance."),
+ ("evidence_cap", 12.0, 2, 50, 1, "Drone fingerprint", "Most evidence a single burst can add, so one odd burst cannot trigger alone."),
+ ("min_symbols", 3, 2, 14, 1, "Drone fingerprint", "Shortest burst to test, in 71 us symbols."),
+ ("deep_scan", True, 0, 1, 1, "Weak-signal scan", "Search for wideband drone video below the noise floor. Slower."),
+ ("deep_min_z", 6.5, 4, 15, 0.1, "Weak-signal scan", "Peak-to-background ratio needed. Raise for fewer false alarms."),
+ ("deep_step_mhz", 5.0, 2, 10, 1, "Weak-signal scan", "Spacing of the channels searched."),
+ ("snr_db", 8.0, 3, 25, 0.5, "Burst finder", "How far above the noise a burst must be."),
+ ("dyn_range_db", 22.0, 6, 50, 1, "Burst finder", "Ignore energy this far below the strongest signal at the same instant (splatter)."),
+ ("min_burst_us", 120, 30, 1000, 10, "Burst finder", "Ignore shorter bursts."),
+ ("max_burst_us", 6000, 500, 50000, 500, "Burst finder", "Longer signals are analysed in pieces of this length."),
+ ("min_bw_mhz", 0.5, 0.1, 5, 0.1, "Burst finder", "Ignore narrower signals."),
+ ("noise_pct", 8, 1, 60, 1, "Burst finder", "Percentile used as the noise estimate for each frequency."),
+ ("dc_notch_khz", 120, 0, 1000, 20, "Burst finder", "Ignore the receiver's own spike at the centre."),
+ ("max_bursts", 1500, 50, 5000, 50, "Burst finder", "Most bursts analysed per 100 ms block (strongest first)."),
+ ("hop_min_count", 4, 2, 50, 1, "Unknown hoppers", "Repeats needed to list an unknown hopper."),
+ ("hop_min_snr", 15.0, 0, 50, 1, "Unknown hoppers", "Ignore weaker bursts here (noise fragments look like hoppers)."),
+ ("hop_min_us", 300, 50, 3000, 10, "Unknown hoppers", "Ignore shorter bursts here."),
+ ("hop_min_freqs", 3, 2, 40, 1, "Unknown hoppers", "Different frequencies needed."),
+ ("bt_max_cv", 0.32, 0.05, 1, 0.01, "Unknown hoppers", "Envelope variation below this means constant-envelope (Bluetooth-like)."),
+ ("bt_max_bw_mhz", 1.7, 0.5, 4, 0.1, "Unknown hoppers", "Widest signal still treated as Bluetooth."),
+ ("dec_droneid", True, 0, 1, 1, "Decoders", "Decode DJI DroneID."),
+ ("dec_wifi", True, 0, 1, 1, "Decoders", "Decode Wi-Fi MAC addresses and Wi-Fi Remote ID."),
+ ("dec_ble", True, 0, 1, 1, "Decoders", "Decode Bluetooth LE adverts and Bluetooth Remote ID."),
+ ("dec_max_per_block", 25, 0, 500, 5, "Decoders", "Most Wi-Fi bursts decoded per 100 ms block. Fewer is faster."),
+ ("turbo_iters", 6, 1, 12, 1, "Decoders", "DroneID error-correction effort."),
+ ("zc_min", 0.25, 0.05, 0.95, 0.01, "Decoders", "Minimum DroneID sync match."),
+]
+DEFAULTS = {s[0]: s[1] for s in SPEC}
+
+
+class Params(dict):
+    def __init__(self, over=None):
+        super().__init__(DEFAULTS)
+        for k, v in (over or {}).items():
+            if k in DEFAULTS:
+                lo, hi = next((s[2], s[3]) for s in SPEC if s[0] == k)
+                d = DEFAULTS[k]
+                if isinstance(d, bool):
+                    self[k] = bool(v)
+                else:
+                    v = min(max(float(v), lo), hi)
+                    self[k] = int(round(v)) if isinstance(d, int) else v
+        self["confirm_m"] = min(self["confirm_m"], self["confirm_n"])
+
+    __getattr__ = dict.__getitem__

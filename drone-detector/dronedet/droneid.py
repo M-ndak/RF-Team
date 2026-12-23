@@ -1,0 +1,269 @@
+"""DJI DroneID (OcuSync 2/3, unencrypted) decoder: IQ -> CRC-checked payload.
+
+Written from the public protocol descriptions (Schiller et al., NDSS 2023, and the
+proto17/dji_droneid notes, MIT) and 3GPP TS 36.212. Newer O4 drones encrypt this
+payload; they can be detected here but not read.
+"""
+import re
+import struct
+import numpy as np
+from functools import lru_cache
+from .dsp import extract
+
+FS = 15.36e6
+N = 1024
+CPS = [80, 72, 72, 72, 72, 72, 72, 72, 80]
+BINS = np.r_[np.arange(-300, 0), np.arange(1, 301)]
+K = 1408
+
+DEVICE_TYPES = {1: "Inspire 1", 4: "Phantom 3 Std", 11: "Phantom 4", 16: "Mavic Pro", 17: "Inspire 2",
+    18: "Phantom 4 Pro", 21: "Spark", 23: "M600 Pro", 24: "Mavic Air", 25: "M200", 26: "Phantom 4 Series",
+    27: "Phantom 4 Adv", 28: "M210", 30: "M210 RTK", 35: "Phantom 4 RTK", 36: "Phantom 4 Pro V2",
+    41: "Mavic 2", 44: "M200 V2", 51: "Mavic 2 Enterprise", 53: "Mavic Mini", 58: "Mavic Air 2",
+    59: "P4 Multispectral", 60: "M300 RTK", 61: "DJI FPV", 63: "Mini 2", 66: "Air 2S", 67: "M30",
+    68: "Mavic 3", 69: "Mavic 2 Enterprise Advanced", 70: "Mini SE"}
+
+
+@lru_cache(None)
+def zc_freq(root):
+    n = np.arange(601)
+    z = np.exp(-1j * np.pi * root * n * (n + 1) / 601)
+    return np.delete(z, 300)
+
+
+@lru_cache(None)
+def zc_time(root):
+    X = np.zeros(N, complex)
+    X[BINS % N] = zc_freq(root)
+    return np.fft.ifft(X) * N / np.sqrt(600)
+
+
+@lru_cache(None)
+def gold(length=7200, x2init=0x12345678):
+    nc = 1600
+    x1 = np.zeros(length + nc + 31, np.uint8)
+    x2 = np.zeros_like(x1)
+    x1[0] = 1
+    x2[:31] = [(x2init >> i) & 1 for i in range(31)]
+    for i in range(length + nc):
+        x1[i + 31] = x1[i + 3] ^ x1[i]
+        x2[i + 31] = x2[i + 3] ^ x2[i + 2] ^ x2[i + 1] ^ x2[i]
+    return x1[nc:nc + length] ^ x2[nc:nc + length]
+
+
+# ---------------------------------------------------------------- turbo code
+_PERM = [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
+         1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31]
+
+
+@lru_cache(None)
+def _rate_map(D=K + 4):
+    """index into [d0|d1|d2] for each circular-buffer position, -1 = dummy"""
+    R = -(-D // 32)
+    kp = R * 32
+    nd = kp - D
+    y = np.r_[-np.ones(nd, int), np.arange(D)]
+    v0 = y.reshape(R, 32)[:, _PERM].T.ravel()
+    k = np.arange(kp)
+    pi = (np.array(_PERM)[k // R] + 32 * (k % R) + 1) % kp
+    v2 = y[pi]
+    w = np.empty(3 * kp, int)
+    w[:kp] = v0
+    w[kp::2] = np.where(v0 >= 0, v0 + D, -1)
+    w[kp + 1::2] = np.where(v2 >= 0, v2 + 2 * D, -1)
+    w = np.roll(w, -2 * R)              # rv 0
+    return w[w >= 0]
+
+
+def _derate(llr):
+    m = _rate_map()
+    idx = np.resize(m, len(llr))
+    d = np.zeros(3 * (K + 4))
+    np.add.at(d, idx, llr)
+    return d.reshape(3, K + 4)
+
+
+def _trellis():
+    nxt = np.zeros((8, 2), int)
+    par = np.zeros((8, 2), int)
+    for s in range(8):
+        a, b, c = (s >> 2) & 1, (s >> 1) & 1, s & 1     # D1 D2 D3
+        for u in (0, 1):
+            f = u ^ b ^ c                                # 1 + D2 + D3
+            par[s, u] = f ^ a ^ c                        # 1 + D + D3
+            nxt[s, u] = (f << 2) | (a << 1) | b
+    return nxt, par
+
+
+_NXT, _PAR = _trellis()
+_PREV = [[(s, u) for s in range(8) for u in (0, 1) if _NXT[s, u] == t] for t in range(8)]
+_PS = np.array([[p[0] for p in q] for q in _PREV])
+_PU = np.array([[p[1] for p in q] for q in _PREV])
+
+
+def _siso(ls, lp, la, ts, tp):
+    """max-log-MAP. LLR > 0 means bit 1."""
+    n = len(ls)
+    sy = np.r_[ls + la, ts]
+    pa = np.r_[lp, tp]
+    # gamma[k, s, u]
+    g = 0.5 * (sy[:, None, None] * np.array([-1, 1.])[None, None, :] + pa[:, None, None] * (2 * _PAR - 1)[None])
+    T = n + 3
+    al = np.full((T + 1, 8), -1e9)
+    al[0, 0] = 0
+    for k in range(T):
+        m = al[k][_PS] + g[k][_PS, _PU]
+        a = m.max(1)
+        al[k + 1] = a - a.max()
+    be = np.full(8, -1e9)
+    be[0] = 0
+    out = np.empty(n)
+    for k in range(T - 1, -1, -1):
+        m = be[_NXT] + g[k]
+        if k < n:
+            f = al[k][:, None] + m
+            out[k] = f[:, 1].max() - f[:, 0].max()
+        be = m.max(1)
+        be = be - be.max()
+    return out - ls - la
+
+
+def _crc24a(b):
+    c = 0
+    for x in b:
+        c ^= x << 16
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1864CFB if c & 0x800000 else c << 1) & 0xFFFFFF
+    return c
+
+
+def turbo_decode(llr, iters=6):
+    d = _derate(llr)
+    d = d / (np.abs(d).mean() + 1e-9) * 2
+    s, p1, p2 = d[0, :K], d[1, :K], d[2, :K]
+    t = d[:, K:]
+    # 36.212 5.1.3.2.2 tail multiplexing
+    ts1 = np.array([t[0, 0], t[2, 0], t[1, 1]])
+    tp1 = np.array([t[1, 0], t[0, 1], t[2, 1]])
+    ts2 = np.array([t[0, 2], t[2, 2], t[1, 3]])
+    tp2 = np.array([t[1, 2], t[0, 3], t[2, 3]])
+    i = np.arange(K, dtype=np.int64)
+    pi = (43 * i + 88 * i * i) % K
+    la = np.zeros(K)
+    for _ in range(iters):
+        e1 = 0.75 * _siso(s, p1, la, ts1, tp1)
+        e2 = 0.75 * _siso(s[pi], p2, e1[pi], ts2, tp2)
+        la = np.empty(K)
+        la[pi] = e2
+        by = np.packbits((s + e1 + la) > 0).tobytes()
+        if _crc24a(by) == 0 and any(by):
+            return by
+    return None
+
+
+def _crc16(b):                      # reflected 0x1021, init 0x3692
+    c = 0x3692
+    for x in b:
+        c ^= x
+        for _ in range(8):
+            c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
+    return c
+
+
+def parse(by):
+    p = by[:91]
+    v = struct.unpack("<BBBHH16siihhhhhhQiiiiBB20sH", p)
+    if p[1] != 0x10:                 # not a telemetry frame (e.g. 0x11 user/flight-purpose info)
+        return {"type": "DJI DroneID", "crc_ok": True, "inner_crc_ok": False, "message": f"0x{p[1]:02x}",
+                "note": "valid DroneID frame that carries no telemetry"}
+    deg = lambda x: round(x / 174533.0, 6)
+    ok = _crc16(p[:89]) == v[-1]
+    txt = lambda b: re.sub(r"[^\x20-\x7e]", "", b.split(b"\0")[0].decode("latin1"))
+    return {"type": "DJI DroneID", "crc_ok": True, "inner_crc_ok": ok, "sequence": v[3], "serial": txt(v[5]),
+            "model": DEVICE_TYPES.get(v[19], f"type {v[19]}"), "lat": deg(v[7]), "lon": deg(v[6]),
+            "altitude_m": round(v[8] / 3.281, 1), "height_m": round(v[9] / 3.281, 1),
+            "v_north": v[10], "v_east": v[11], "v_up": v[12],
+            "pilot_lat": deg(v[15]), "pilot_lon": deg(v[16]), "home_lat": deg(v[18]), "home_lon": deg(v[17])}
+
+
+# ---------------------------------------------------------------- burst demod
+def zc_score(y):
+    """normalised correlation with ZC root 600. y at 15.36 MS/s."""
+    z = zc_time(600)
+    if len(y) < N + 10:
+        return 0.0, 0
+    n = len(y)
+    m = 1 << int(np.ceil(np.log2(n + N)))
+    c = np.fft.ifft(np.fft.fft(y, m) * np.conj(np.fft.fft(z, m)))[:n - N + 1]
+    e = np.r_[0, np.cumsum(np.abs(y) ** 2)]
+    r = np.abs(c) / np.sqrt((e[N:] - e[:-N]) * np.sum(np.abs(z) ** 2) + 1e-12)
+    i = int(np.argmax(r))
+    return float(r[i]), i
+
+
+def decode(x, fs, f_offset, iters=6, min_zc=0.25):
+    """x: IQ around one burst (with a little margin). Returns (result|None, zc_score)."""
+    y = extract(x, fs, f_offset, 10.4e6, FS)
+    # fractional CFO from cyclic prefixes
+    p = y[N:] * np.conj(y[:-N])
+    best = (0.0, 0, 0, 0.0)
+    base = np.angle(p.sum()) / 2 / np.pi * FS / N
+    t = np.arange(len(y)) / FS
+    y0 = y * np.exp(-2j * np.pi * base * t)
+    for b in range(-20, 21):                         # whole-carrier error from the coarse centre estimate
+        yb = y0 * np.exp(-2j * np.pi * b * 15e3 * t)
+        r, i = zc_score(yb)
+        # A ZC sequence trades carrier error for delay, so one ZC alone is ambiguous.
+        # The second one (root 147, two symbols later) trades differently: require both.
+        seg = yb[i + 2 * (72 + N):i + 2 * (72 + N) + N]
+        r2 = 0.0
+        if len(seg) == N:
+            r2 = np.abs(np.vdot(zc_time(147), seg)) / np.sqrt(np.sum(np.abs(seg) ** 2) * N * 1.0 + 1e-12) \
+                * np.sqrt(N / np.sum(np.abs(zc_time(147)) ** 2))
+        if r * r2 > best[0]:
+            best = (r * r2, i, b, r)
+    if best[0] == 0:
+        return None, 0.0
+    _, i4, b, r = best
+    if r < min_zc:
+        return None, r
+    y = y0 * np.exp(-2j * np.pi * b * 15e3 * t)
+    start = i4 - (sum(CPS[:4]) + 3 * N)              # start of symbol 1's cyclic prefix
+    # exact fractional CFO, now that the prefix positions are known
+    acc, pos = 0j, start
+    for c in CPS:
+        u = y[max(pos, 0) + 6:max(pos, 0) + c - 6]
+        w = y[max(pos, 0) + 6 + N:max(pos, 0) + c - 6 + N]
+        m = min(len(u), len(w))
+        if pos >= 0 and m > 20:
+            acc += np.vdot(u[:m], w[:m])
+        pos += c + N
+    y = y * np.exp(-1j * np.angle(acc) / N * np.arange(len(y)))
+    F, pos = [], start
+    y = np.r_[np.zeros(4000), y, np.zeros(4000)]
+    for c in CPS:
+        a = 4000 + pos + c - 8                       # sample a little early, inside the prefix
+        seg = y[max(a, 0):max(a, 0) + N]
+        if len(seg) < N or a < 0:
+            return None, r
+        F.append(np.fft.fft(seg)[BINS % N])
+        pos += c + N
+    h1, h2 = F[3] / zc_freq(600), F[5] / zc_freq(147)
+    sm = lambda h: np.convolve(np.pad(h * np.exp(2j * np.pi * BINS * 8 / N), 4, "edge"), np.ones(9) / 9, "valid")
+    h1, h2 = sm(h1), sm(h2)
+    dphi = np.angle(np.vdot(h1, h2)) / 2             # residual phase per symbol
+    h = (h1 * np.exp(1j * dphi) + h2 * np.exp(-1j * dphi)) / 2
+    syms = []
+    for k in (1, 2, 4, 6, 7, 8):
+        syms.append(F[k] * np.exp(2j * np.pi * BINS * 8 / N) * np.conj(h * np.exp(1j * dphi * (k - 4))))
+    s = np.concatenate(syms)
+    s = s / (np.sqrt(np.mean(np.abs(s) ** 2)) + 1e-12)
+    g = 1.0 - 2.0 * gold()
+    for rot in range(4):
+        q = s * 1j ** rot
+        llr = np.empty(7200)
+        llr[0::2], llr[1::2] = -q.real, -q.imag
+        by = turbo_decode(np.clip(llr, -3, 3) * g, 1 if rot == 0 and iters == 1 else iters)
+        if by:
+            return parse(by), r
+    return None, r

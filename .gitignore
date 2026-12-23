@@ -1,0 +1,13 @@
+__pycache__/
+_to_delete/
+results/
+settings.json
+test_clips/
+
+# recordings are far too large for git
+*.dat
+*.h5
+*.zip
+*.cs16
+*.cf32
+*.crdownload
