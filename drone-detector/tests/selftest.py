@@ -47,6 +47,20 @@ if __name__ == "__main__":
             b = mk()
             x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 1.92e6 if want is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
         check(n, engine.run(Mem(x, fs), Params())["alarm"] == (want is None or want))
+    class Quiet(live.LiveSource):                        # a Wi-Fi drone that only announces its name, once per snapshot
+        def open(s):
+            s.k = 0
+
+        def close(s):
+            pass
+
+        def grab(s, fc, n):
+            s.k += 1
+            return S.place(S.noise(n, .1, s.k), S.dsss1(S.beacon(name, mac, rid=False)), 22e6, s.fs, .02, 2437e6 - fc).astype(np.complex64)
+    for name, mac, want in ((b"TELLO-ABCDEF", "021122334455", True), (b"HomeRouter", "001122334455", False)):
+        got = []
+        engine.run(Quiet([2437e6], 20e6, .05), Params(), on_block=lambda i: got.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(got) >= 3)
+        check(f"Live: a single beacon from {name.decode()} " + ("raises an alarm" if want else "does not"), any(got) == want)
     class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
         def open(s):
             s.k = 0

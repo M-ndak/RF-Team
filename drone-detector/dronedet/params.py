@@ -11,8 +11,8 @@ SPEC = [
  ("hold_n", 5, 0, 50, 1, "Alarm rule", "Keep the alarm on for this many more windows after the last sign of a drone, so it does not flicker between bursts. Live, the hold is two passes over the channel plan."),
  ("id_alarms", True, 0, 1, 1, "Alarm rule", "A decoded DroneID or Remote ID raises an alarm at once."),
  ("id_hold_ms", 2000, 0, 20000, 100, "Alarm rule", "Keep the alarm on this long after a decoded ID. DJI repeats DroneID only about every 600 ms, and changes channel."),
- ("mac_alarms", True, 0, 1, 1, "Alarm rule", "Sustained traffic from a drone maker's MAC address or network name raises an alarm."),
- ("mac_min_frames", 8, 1, 200, 1, "Alarm rule", "Frames needed over the last N windows. A few stray frames only list it as possible."),
+ ("mac_alarms", True, 0, 1, 1, "Alarm rule", "A frame from a drone maker's MAC address or network name raises an alarm."),
+ ("mac_min_frames", 1, 1, 200, 1, "Alarm rule", "Frames needed over the last N windows. Every frame has passed its checksum, so 1 is enough. A quiet drone sends only about 10 a second."),
  ("hopper_alarms", False, 0, 1, 1, "Alarm rule", "Unknown frequency hoppers raise an alarm. Finds more drone types but causes more false alarms."),
  ("cp_min_rho", 0.4, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum symbol-pattern match (0-1). Drone bursts measured 0.9 to 0.99, Bluetooth 0.2, Wi-Fi 0.05."),
  ("cp_margin", 0.12, 0, 0.8, 0.01, "Drone fingerprint", "How far the match must beat the same test at deliberately wrong timings."),
@@ -59,8 +59,8 @@ DEFAULTS = {s[0]: s[1] for s in SPEC}
 # Ready-made settings. "Never miss" is the default.
 PRESETS = {
  "Never miss (DJI)": {},
- "Balanced": {"alarm_min_score": 15., "alarm_min_bursts": 2, "hold_n": 2, "cp_min_rho": 0.5, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 7.},
- "Few false alarms": {"alarm_min_score": 25., "alarm_min_bursts": 3, "confirm_m": 2, "confirm_n": 3, "hold_n": 0, "cp_min_rho": 0.55, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 9.},
+ "Balanced": {"mac_min_frames": 3, "confirm_n": 3, "alarm_min_score": 15., "alarm_min_bursts": 2, "hold_n": 2, "cp_min_rho": 0.5, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 7.},
+ "Few false alarms": {"mac_min_frames": 8, "alarm_min_score": 25., "alarm_min_bursts": 3, "confirm_m": 2, "confirm_n": 3, "hold_n": 0, "cp_min_rho": 0.55, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 9.},
 }
 
 

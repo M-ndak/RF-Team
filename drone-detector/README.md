@@ -62,7 +62,7 @@ If you tune parameters on the reserved set, it stops being a fair test.
 3. **Channel scan**: the same test slid along every channel, whether or not a burst is visible. The main protection against misses.
 4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
 5. **DroneID search**: a matched filter on DJI's known DroneID channels.
-6. **Alarm rule**: in the default Never miss setting, one match is enough. Sustained traffic from a drone maker's MAC address and a decoded DroneID or Remote ID also count.
+6. **Alarm rule**: in the default Never miss setting, one match is enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
 
 | Setting | Use it for |
 |---|---|

@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.0.1 (2026-12-24)
+
+### Fixed
+- Never miss mode needed 8 frames from a drone's MAC address inside one 50 ms live snapshot, so a quiet Wi-Fi drone that only sends beacons never raised an alarm. One frame is now enough
+- Saved parameters are dropped once so the new value takes effect
+
 ## v2.0.0 (2026-12-24)
 
 Built so that DJI drones are not missed, at the price of more false alarms.

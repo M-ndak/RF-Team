@@ -496,6 +496,6 @@ class Tracker:
                 out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}", "kind": "id", "strong": True,
                             "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
                             "rho": 0, "ctrl": 0, "us": 0, "bw": 0, "score": 0, "per_window": 0, "first": e["first"], "last": e["last"],
-                            "why": "decoded identity with valid checksum" if strong else "MAC address or network name belongs to a drone maker" + (", with sustained traffic" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
+                            "why": "decoded identity with valid checksum" if strong else "MAC address or network name belongs to a drone maker" + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
         o = {"DRONE": 0, "possible": 1, "ruled out": 2}
         return sorted(out, key=lambda q: (o[q["verdict"]], -q["score"], -q["bursts"]))
