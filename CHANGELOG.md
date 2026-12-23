@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v1.2.0 (2026-12-24)
+
+### Added
+- Decoded IDs tab: DroneID, drone MAC address and Remote ID, each shown as decoded or not decoded, for the recording being played, for each drone in the accuracy test, and for every recording tested
+- The likely reason next to "not decoded"
+- The same three columns in the results CSV
+
 ## v1.1.0 (2026-12-24)
 
 ### Added

@@ -84,11 +84,38 @@ def pack(w):
     return (w["score"], w["n"], bool(w["hit"]), w["id"], w["mac"], w["alarm"])
 
 
+def identities(res):
+    """per drone: in how many recordings each kind of identity was decoded, and which ones"""
+    from .iqio import expect
+    out = {}
+    for r in res:
+        if not r.get("dec") or r.get("error"):
+            continue
+        name = r["drone"] if r["truth"] else "No drone" if r["truth"] == 0 else "Unknown"
+        q = out.setdefault(name, {"drone": name, "truth": r["truth"], "files": 0, "other_macs": 0, "expect": expect(name, r.get("set", "")),
+                                  **{k: {"files": 0, "frames": 0, "ids": {}} for k in ("droneid", "mac", "remoteid")}})
+        q["files"] += 1
+        q["other_macs"] += r["dec"]["other_macs"]
+        for k in ("droneid", "mac", "remoteid"):
+            l = r["dec"][k]
+            q[k]["files"] += bool(l)
+            for i in l:
+                q[k]["frames"] += i["n"]
+                w = i["id"] or i["name"] or "frame without telemetry"
+                e = q[k]["ids"].setdefault(w, {"id": w, "name": i["name"], "n": 0, "files": 0})
+                e["n"] += i["n"]
+                e["files"] += 1
+    for q in out.values():
+        for k in ("droneid", "mac", "remoteid"):
+            q[k]["ids"] = sorted(q[k]["ids"].values(), key=lambda e: -e["n"])[:12]
+    return sorted(out.values(), key=lambda q: (q["truth"] != 1, q["drone"]))
+
+
 def save_csv(res, path):
     with open(path, "w", newline="", encoding="utf8") as f:
         w = csv.writer(f)
-        w.writerow(["recording", "truth", "drone", "mode", "interference", "alarm", "windows", "windows_alarmed", "peak_score", "decoded_ids", "error"])
+        w.writerow(["recording", "truth", "drone", "mode", "interference", "alarm", "windows", "windows_alarmed", "peak_score", "droneid", "drone_macs", "remote_id", "error"])
         for r in sorted(res, key=lambda q: q["name"]):
             ws = r.get("windows", [])
             w.writerow([r["id"], r["truth"], r["drone"], r["mode"], r["interference"], r.get("alarm"), len(ws), sum(x[5] for x in ws), r.get("peak"),
-                        "; ".join(i["key"] for i in r.get("ids", [])), r.get("error", "")])
+                        *["; ".join(f"{i['id'] or i['name']} ({i['n']}x)" for i in (r.get("dec") or {}).get(k, [])) or "not decoded" for k in ("droneid", "mac", "remoteid")], r.get("error", "")])

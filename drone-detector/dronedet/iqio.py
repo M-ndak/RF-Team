@@ -17,6 +17,21 @@ INTF = {"00": "clean", "01": "Bluetooth", "10": "Wi-Fi", "11": "Wi-Fi + Bluetoot
 MODE = {"00": "on", "01": "hovering", "10": "flying"}
 
 
+# what each DroneDetect drone can be expected to send, shown next to "not decoded"
+_WIFI = "This drone has no Wi-Fi link, so it sends no MAC address"
+_OCU = "Sent about every 0.6 s on changing channels, so short recordings often miss it"
+_LB = "This drone's Lightbridge link has no DroneID format that this decoder can read"
+_RID = "None heard. These recordings are from about 2021, before most drones sent Remote ID"
+EXPECT = {"DJI Air 2S": (_OCU, _WIFI), "DJI Mavic Pro": (_OCU, _WIFI), "DJI Mavic 2 Pro": (_OCU, _WIFI), "DJI Inspire 2": (_LB, _WIFI), "DJI Phantom 4": (_LB, _WIFI),
+          "DJI Mavic Mini": ("Sent inside its Wi-Fi link in a form that hasn't been seen in a recording yet", "Expected: it uses a Wi-Fi link"),
+          "Parrot Disco": ("Not a DJI drone, so it has no DroneID", "Expected: it uses a Wi-Fi link")}
+
+
+def expect(drone, dset=""):
+    a = EXPECT.get(drone, ("", ""))
+    return {"droneid": a[0], "mac": a[1], "remoteid": _RID if dset == "DroneDetect" else ""}
+
+
 def zip_entries(path):
     """[(name, data offset, compressed, size, method, complete)] from local headers, so partial downloads work"""
     try:

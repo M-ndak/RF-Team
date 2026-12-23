@@ -107,7 +107,7 @@ class Player:
         self.on = False
         self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
                                               "plan": getattr(src, "plan", [src.fc]), "sweep": getattr(src, "dwell", 0) * len(getattr(src, "plan", [])), "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
-                                              **lab})
+                                              **lab, "expect": iqio.expect(lab.get("drone"), lab.get("set"))})
         pace, t0 = float(q.get("pace") or 0), time.time()
 
         def block(i):
@@ -130,6 +130,7 @@ class Player:
                     self.log(i)
                 self.st["candidates"] = i["tracker"].candidates()
                 self.st["ids"], self.tr = dict(i["tracker"].ids), i["tracker"]
+                self.st["dec"] = i["tracker"].decoded()
                 self.st["features"] = i["tracker"].features()
                 self.st["speed"], self.st["pos"] = i["speed"], i["t1"]
             if pace and not lv:
@@ -170,7 +171,7 @@ class Evaluator:
         pool, n = PLAYER.cores(q.get("cores"))
 
         def one(sid):
-            r = {"id": sid, "name": os.path.basename(sid.replace("\\", "/")), **iqio.label(sid), "windows": [], "alarm": False, "seconds": 0., "peak": 0, "ids": [], "macs": 0}
+            r = {"id": sid, "name": os.path.basename(sid.replace("\\", "/")), **iqio.label(sid), "windows": [], "alarm": False, "seconds": 0., "peak": 0, "dec": None}
             self.now = r["name"]
             self.res.append(r)
             base = self.sec
@@ -181,10 +182,9 @@ class Evaluator:
                 def block(i):
                     r["windows"] = r["windows"] + [evaluate.pack(w) for w in i["windows"]]
                     r["seconds"], self.sec = i["t1"], base + i["t1"]
+                    r["dec"] = i["tracker"].decoded()
                     r["alarm"], r["peak"] = any(w[5] for w in r["windows"]), max([w[0] for w in r["windows"]] + [0])
-                o = engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
-                r["ids"] = [{"key": k, "class": e["class"], "vendor": e.get("vendor")} for k, e in o["ids"].items() if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE")]
-                r["macs"] = sum(e["class"] in ("Wi-Fi", "BLE") for e in o["ids"].values())
+                engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
             except Exception as x:
                 traceback.print_exc()
                 r["error"] = f"{type(x).__name__}: {x}"
@@ -200,7 +200,7 @@ class Evaluator:
                     base = os.path.join(ROOT, "results", time.strftime("%Y%m%d_%H%M%S"))
                     evaluate.save_csv(self.res, base + ".csv")
                     with open(base + ".json", "w") as f:
-                        json.dump(clean({"version": __version__, "params": dict(self.p), "metrics": evaluate.metrics(self.res, self.p)}), f, indent=1)
+                        json.dump(clean({"version": __version__, "params": dict(self.p), "metrics": evaluate.metrics(self.res, self.p), "identities": evaluate.identities(self.res)}), f, indent=1)
                 self.state = "stopped" if self.halt else "done"
             except Exception as x:
                 traceback.print_exc()
@@ -215,7 +215,7 @@ class Evaluator:
         el = time.time() - self.t0
         return {"state": self.state, "done": len(self.res) - (self.state == "running"), "n": self.n, "now": self.now, "elapsed": el, "sec": self.sec, "total": self.total,
                 "error": self.err, "metrics": m, "sweep": evaluate.sweep(r, p) if r else [], "rescored": p != self.p,
-                "files": [{**{k: x.get(k) for k in ("id", "name", "truth", "drone", "mode", "interference", "peak", "error")},
+                "identities": evaluate.identities(r), "files": [{**{k: x.get(k) for k in ("id", "name", "truth", "drone", "mode", "interference", "peak", "error", "dec")},
                            "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 

@@ -389,6 +389,28 @@ class Tracker:
         self.win.append(w)
         return w
 
+    def decoded(self):
+        """what was read, split into the three kinds of identity"""
+        o = {"droneid": [], "mac": [], "remoteid": [], "other_macs": 0}
+        macs = {}
+        for k, e in list(self.ids.items()):
+            if e["class"] == "DroneID":
+                o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"),
+                                     "height": e.get("height_m"), "note": e.get("note") or ("" if e.get("inner_crc_ok") else "position data failed its own check")})
+            elif e["class"] in ("Wi-Fi", "BLE"):
+                m = k.removeprefix("to ")
+                if not e.get("vendor"):
+                    o["other_macs"] += k == m
+                    continue
+                q = macs.setdefault(m, {"id": m, "name": "", "n": 0, "ssid": ""})
+                q["n"] += e["n"]
+                q["name"] = q["name"] or e["vendor"]
+                q["ssid"] = q["ssid"] or e.get("ssid") or ""
+            else:
+                o["remoteid"].append({"id": e.get("serial") or k, "name": e["class"], "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"), "height": e.get("height_m"), "note": e.get("via") or ""})
+        o["mac"] = sorted(macs.values(), key=lambda q: -q["n"])
+        return o
+
     def trim(self, before):
         """live mode: forget what is older than this, so an alarm can clear and memory stays small"""
         self.c = {k: c for k, c in self.c.items() if c["last"] >= before}

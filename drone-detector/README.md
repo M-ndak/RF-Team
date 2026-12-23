@@ -10,6 +10,7 @@ Double-click `run_app.bat` (needs Python 3.10+). A page opens at http://127.0.0.
 |---|---|
 | Playback | Spectrum, alarm, live accuracy, candidates with reasons, decoded identities |
 | Accuracy | Scores many recordings, updating with every 200 ms window. Alarm rule sliders re-score at once |
+| Decoded IDs | DroneID, drone MAC address and Remote ID: decoded or not, per drone and per recording |
 | Features | 19 measurements for each signal, and a CSV of every burst |
 
 Other commands: `python tests/selftest.py` checks everything. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
