@@ -85,7 +85,7 @@ if __name__ == "__main__":
             got.extend(w["alarm"] for w in i["windows"])
             ids.update(q["name"] for q in i["tracker"].decoded()["rc"])
         engine.run(Remote([2429.5e6, 2444.5e6], 20e6, .05), Params(), on_block=see, should_stop=lambda: len(got) >= 6)
-        check(f"Live: {name} remote is recognised", any(got) and ids == {name})
+        check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz")})
     class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
         def open(s):
             s.k = 0

@@ -222,6 +222,27 @@ def lora(y):
     return best
 
 
+def read_lora(x, fs, f, fabs):
+    b = lora(extract(x, fs, f, BW * .98, BW))
+    if not b:
+        return None
+    g = (fabs - 2400.4e6) / 1e6                                     # ExpressLRS uses 80 channels, 1 MHz apart
+    return {"rc": "ExpressLRS" if abs(g - round(g)) < .16 else "LoRa remote (2.4 GHz)", "id": "", "check": False, "note": f"LoRa SF{b[1]}, repeated-sweep match {b[0]:.2f}"}
+
+
+def chains(bs):
+    """slow LoRa sweeps look like a row of short bursts on one frequency. Joins them: (start, length, frequency)"""
+    out = []
+    for b in sorted((b for b in bs if .35e6 < b["bw"] < 1.5e6), key=lambda b: b["t"]):
+        for c in out:
+            if abs(c[2] / c[3] - b["f"]) < .4e6 and -2e-4 < b["t"] - c[1] < 1.6e-4:
+                c[1], c[2], c[3] = b["t"] + b["dur"], c[2] + b["f"], c[3] + 1
+                break
+        else:
+            out.append([b["t"], b["t"] + b["dur"], b["f"], 1])
+    return [(c[0], c[1] - c[0], c[2] / c[3]) for c in out if c[3] >= 4 and c[1] - c[0] > 2e-3][:20]
+
+
 # ------------------------------------------------------------------ FrSky (CC2500 chip)
 D391 = bits("aad391")
 
@@ -271,11 +292,7 @@ def decode_burst(x, fs, f, bw, us, fabs):
         if r is None and us > 1200:
             r = hubsan(demod(y, 40), 40)
     if r is None and .5e6 < bw < 1.4e6 and us > 350:
-        b = lora(extract(x, fs, f, BW * .98, BW))
-        if b:
-            g = (fabs - 2400.4e6) / 1e6
-            on = abs(g - round(g)) < .16
-            r = {"rc": "ExpressLRS" if on else "LoRa remote (2.4 GHz)", "id": "", "check": False, "note": f"LoRa SF{b[1]}, repeated-sweep match {b[0]:.2f}"}
+        r = read_lora(x, fs, f, fabs)
     return [{"type": "RC remote", "frame": r["rc"], **r}] if r else []
 
 

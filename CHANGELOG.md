@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.1.1 (2026-12-24)
+
+### Fixed
+- ExpressLRS at 50 Hz was missed: its slow sweeps were cut into many short bursts. Neighbouring pieces are now joined before the check
+
 ## v2.1.0 (2026-12-24)
 
 ### Added

@@ -54,12 +54,13 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
         return (nt and t + dur <= skip - 3 * dt) or (not last and t + dur > T - 3 * dt and dur < CARRY * 0.8)
     keep = [D.analyse(x, fs, fc, b, p, budget) for b in sorted(bs, key=lambda b: -b["snr"]) if not outside(b["t"], b["dur"])]
     if p.dec_rc:
-        for t, d, f in rc.narrow_bursts(x, fs, half):
-            if outside(t, d):
-                continue
-            r = rc.frsky(x[max(0, int((t - 6e-4) * fs)):int((t + d + 6e-4) * fs)], fs, f)
+        def cut(t, d):
+            return x[max(0, int((t - 6e-4) * fs)):int((t + d + 6e-4) * fs)]
+        extra = [(t, d, f, 2e5, rc.frsky(cut(t, d), fs, f)) for t, d, f in rc.narrow_bursts(x, fs, half) if not outside(t, d)]
+        extra += [(t, d, f, 8e5, rc.read_lora(cut(t, min(d, 9e-3)), fs, f, fc + f)) for t, d, f in rc.chains([b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?")])]
+        for t, d, f, bw, r in extra:
             if r:
-                keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": 2e5, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
+                keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": bw, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
     drone = [b for b in keep if b["kind"].startswith("drone")]
     weak = []
     for h in sorted((h for h in hits if h["kind"] == 1), key=lambda h: -h["ev"]):

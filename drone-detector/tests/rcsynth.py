@@ -104,4 +104,4 @@ def elrs(rng, sf=6, n_payload=40, inv=False, fs=20e6):
 
 
 ALL = {"FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
-       "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6)}
+       "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6), "ExpressLRS 50 Hz": (lambda r: elrs(r, 8, 30), 20., .8e6)}
