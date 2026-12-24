@@ -2,6 +2,28 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.3.0 (2026-12-24)
+
+Fewer false alarms on busy indoor Wi-Fi.
+
+### Fixed
+- Wi-Fi 6 was reported as a DJI 5 MHz Wi-Fi link. With its longest guard interval it has exactly the same symbol timing. `dronedet/wifi6.py` now checks for the empty tone in the middle and the quiet neighbours that only the DJI signal has
+- Slices of wide Wi-Fi bursts were sometimes reported as a Mavic 2 control link
+
+### Changed
+- One match alone is listed as possible. An alarm needs two matches of the same pattern within two passes over the channels (`alarm_min_bursts`, `pool_n`). A decoded identity or a packet with a valid checksum still needs only one
+- Saved parameters are dropped once because the alarm rules changed
+
+### Added
+- Live: "Save snapshots that alarm" writes the raw signal behind each alarm to `Captures` in the datasets folder
+- Parameter `wifi_reject`
+
+### Measured
+- Simulated Wi-Fi 6 with the long guard interval: false hits in 0 of 42 snapshots, before 42 of 42
+- Real Mavic Mini clip, also with noise added: 1 of 105 matches wrongly thrown out
+- Several real drone clips mixed together were each still recognised, also under Wi-Fi 6
+- The full development recordings have not been run again with these rules, and no real Wi-Fi 6 recording has been tested
+
 ## v2.2.0 (2026-12-24)
 
 ### Added

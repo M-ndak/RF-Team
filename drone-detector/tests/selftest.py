@@ -86,6 +86,24 @@ if __name__ == "__main__":
             ids.update(q["name"] for q in i["tracker"].decoded()["rc"])
         engine.run(Remote([2429.5e6, 2444.5e6], 20e6, .05), Params(), on_block=see, should_stop=lambda: len(got) >= 6)
         check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz")})
+    # Wi-Fi 6 with a 3.2 us guard interval: same timing as DJI's 5 MHz Wi-Fi
+    class Wifi6(live.LiveSource):
+        def open(s):
+            s.r = np.random.default_rng(3)
+
+        def close(s):
+            pass
+
+        def grab(s, fc, n):
+            x, t = S.noise(n, .1, 1).astype(np.complex64), 2000
+            while t < n - 1000:
+                q = S.wifi6(s.r, s.r.choice([.3, .8, 2.]), int(s.r.choice([242, 106, 52])))[:n - t]
+                x[t:t + len(q)] += (2 * q * np.exp(2j * np.pi * (2437e6 - fc) / s.fs * np.arange(t, t + len(q)))).astype(np.complex64)
+                t += len(q) + int(s.r.uniform(2000, 30000))
+            return x
+    got = []
+    engine.run(Wifi6([2437e6, 2442e6], 20e6, .05), Params(), on_block=lambda i: got.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(got) >= 6)
+    check("Live: busy Wi-Fi 6 raises no alarm", not any(got))
     class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
         def open(s):
             s.k = 0

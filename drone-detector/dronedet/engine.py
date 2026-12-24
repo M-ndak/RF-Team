@@ -5,7 +5,7 @@ from multiprocessing import shared_memory
 import numpy as np
 from scipy import fft as sfft
 from . import detector as D
-from . import droneid, native, rc
+from . import droneid, native, rc, wifi6
 from .params import Params
 
 BLOCK = 0.1       # s
@@ -61,15 +61,20 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
         for t, d, f, bw, r in extra:
             if r:
                 keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": bw, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
+    wide = [b for b in keep if b["bw"] > 5e6 and not b["kind"].startswith("drone")]
     drone = [b for b in keep if b["kind"].startswith("drone")]
     weak = []
     for h in sorted((h for h in hits if h["kind"] == 1), key=lambda h: -h["ev"]):
         if outside(h["t"], h["dur"]) or any(abs(b["f"] - h["f"]) < (b["bw"] + h["bw"]) / 2 + 0.7e6 and b["t"] < h["t"] + h["dur"] and h["t"] < b["t"] + b["dur"] for b in drone):
             continue                                            # the same burst, already found
+        if p.wifi_reject and h["fp"] == "ocusync2" and any(abs(b["f"] - h["f"]) < b["bw"] / 2 + 0.4e6 and b["t"] < h["t"] + h["dur"] and h["t"] < b["t"] + b["dur"] for b in wide):
+            continue                                            # a slice of a wide Wi-Fi burst; the real link hops on and is heard elsewhere
         kind = "drone_wifi" if h["fp"].startswith("wifi") else "drone_control" if h["bw"] < 3e6 else "drone_video"
         b = {**h, "kind": kind, "us": h["dur"] * 1e6, "snr": 10 * np.log10(max(h["rho"], .01) / max(1 - h["rho"], .01)), "cv": 0., "frames": [], "scan": True}
         drone.append(b)
         keep.append(b)
+    if p.wifi_reject:
+        keep = without_wifi6(x, fs, keep)
     have = [b["t"] for b in keep if any(f.get("type") == "DJI DroneID" for f in b["frames"])]
     for h in (h for h in hits if h["kind"] == 3):
         t = h["t"]
@@ -84,6 +89,26 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     for h in (h for h in hits if h["kind"] == 2):
         weak.append({**h, "kind": "drone_weak", "fp": None, "us": 2e4, "snr": 0., "frames": []})
     return sorted(keep, key=lambda b: b["t"]), weak, img
+
+
+def without_wifi6(x, fs, keep):
+    """Wi-Fi 6 can have the same symbol timing as DJI's narrow Wi-Fi. Takes such matches out of the drone list."""
+    sure, unsure, out = 0, [], []
+    q = [b for b in keep if b.get("fp") in ("wifi5", "wifi10") and b["kind"] == "drone_wifi" and not any(D.drone_vendor(f) for f in b["frames"])]
+    for b in q:
+        a, e = int((b["t"] - 1e-5) * fs), int((b["t"] + min(b["dur"], 3e-4) + 1e-5) * fs)
+        g = wifi6.middle_gap(x[max(0, a):e], fs, b["f"], 78125. if b["fp"] == "wifi5" else 156250., b["dur"])
+        if wifi6.is_wifi6(g, b["rho"]):
+            sure += 1
+            out.append(b)
+        elif g is None or g > .6 * ((1 - b["rho"]) * 1.2 + .25):
+            unsure.append(b)
+    if sure > 2 * len(unsure):                                  # the air is full of Wi-Fi 6, so the doubtful ones are too
+        out += unsure
+    drop = {id(b) for b in out if b.get("scan")}
+    for b in out:
+        b.update(kind="wifi", fp=None, wifi6=True)
+    return [b for b in keep if id(b) not in drop]
 
 
 def _remote(name, n, *a):
@@ -110,7 +135,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
     W = p.window_ms / 1e3
     live = getattr(src, "live", False)
     if live and p.confirm_m == 1:                     # decide after every snapshot, and hold the alarm over two passes of the plan
-        W, tr.hold = src.dwell, 2 * len(src.plan) if p.hold_n else 0
+        W, tr.hold, tr.pool = src.dwell, 2 * len(src.plan) if p.hold_n else 0, 2 * len(src.plan)
     elif live:                                        # one decision per pass over the channel plan
         W = max(1, round(W / src.dwell / len(src.plan))) * src.dwell * len(src.plan)
     if (a1 - a0) / fs < 1.5 * W * p.confirm_m:        # clip too short for the M-of-N rule
@@ -119,7 +144,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
     jobs = deque()
 
     def finish():
-        i, n, t0, last, mem, fut, fc = jobs.popleft()
+        i, n, t0, last, mem, fut, fc, iq = jobs.popleft()
         try:
             keep, weak, img = fut.result()
         finally:
@@ -142,7 +167,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
         if live:
             tr.trim(done - KEEP)
         if on_block:
-            on_block({"fc": fc, "t0": i / fs, "t1": done, "image": img, "bursts": keep, "windows": neww, "tracker": tr,
+            on_block({"fc": fc, "t0": i / fs, "t1": done, "image": img, "bursts": keep, "weak": weak, "iq": iq, "windows": neww, "tracker": tr,
                       "speed": (done - start) / max(1e-6, time.time() - t_run)})
 
     tail, states, steady = np.zeros(0, np.complex64), {}, not getattr(src, "auto", False)
@@ -163,7 +188,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
                 fut = pool.submit(_remote, mem.name, len(x), *a)
             else:
                 fut = _Now(detect_block(x, *a, threads))
-            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc))
+            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc, x if live else None))
             while jobs and (len(jobs) > workers + 1 or not mem or (jobs[0][5].done() if mem else True)):
                 finish()
             if not live:                              # snapshots don't join up, so nothing carries over

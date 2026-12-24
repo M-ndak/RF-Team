@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 # name, default, min, max, step, group, help
 SPEC = [
  ("alarm_min_score", 5.0, 0, 200, 1, "Alarm rule", "Evidence one candidate needs inside the window before it raises an alarm. Raise for fewer false alarms."),
- ("alarm_min_bursts", 1, 1, 50, 1, "Alarm rule", "Matching bursts needed inside the window."),
+ ("alarm_min_bursts", 2, 1, 50, 1, "Alarm rule", "Matches of the same pattern needed. Until then the signal is listed as possible. A decoded identity or a packet with a valid checksum needs only one."),
+ ("pool_n", 3, 1, 50, 1, "Alarm rule", "The matches may be spread over this many windows. Live, it is two passes over the channel plan."),
  ("window_ms", 200, 50, 2000, 50, "Alarm rule", "Decision window. Each window gets one yes/no answer."),
  ("confirm_m", 1, 1, 20, 1, "Alarm rule", "Alarm only if at least M ..."),
  ("confirm_n", 1, 1, 20, 1, "Alarm rule", "... of the last N windows agree."),
@@ -25,6 +26,7 @@ SPEC = [
  ("cp_min_evidence", 5.0, 1, 30, 0.5, "Drone fingerprint", "Minimum significance per burst. 5 means odds of about 1 in 100,000 by chance."),
  ("evidence_cap", 12.0, 2, 50, 1, "Drone fingerprint", "Most evidence a single burst can add, so one odd burst cannot trigger alone."),
  ("min_symbols", 3, 2, 14, 1, "Drone fingerprint", "Shortest burst to test, in symbols."),
+ ("wifi_reject", True, 0, 1, 1, "Drone fingerprint", "Throw out matches that are really Wi-Fi: Wi-Fi 6 shares its timing with DJI's narrow Wi-Fi. Turn off only for testing."),
  ("scan", True, 0, 1, 1, "Channel scan", "Search every channel for DJI's pattern even when no burst stands out. The best protection against misses. Needs the C++ core."),
  ("scan_min_evidence", 4.0, 1, 30, 0.5, "Channel scan", "Significance needed. 4 means about 1 chance hit in 10,000 channel blocks. Lower finds weaker drones."),
  ("scan_min_rho", 0.35, 0.05, 0.95, 0.01, "Channel scan", "Smallest pattern match accepted."),
@@ -62,8 +64,8 @@ DEFAULTS = {s[0]: s[1] for s in SPEC}
 # Ready-made settings. "Never miss" is the default.
 PRESETS = {
  "Never miss (DJI)": {},
- "Balanced": {"mac_min_frames": 3, "confirm_n": 3, "alarm_min_score": 15., "alarm_min_bursts": 2, "hold_n": 2, "cp_min_rho": 0.5, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 7.},
- "Few false alarms": {"mac_min_frames": 8, "alarm_min_score": 25., "alarm_min_bursts": 3, "confirm_m": 2, "confirm_n": 3, "hold_n": 0, "cp_min_rho": 0.55, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 9.},
+ "Balanced": {"mac_min_frames": 3, "confirm_n": 3, "alarm_min_score": 15., "alarm_min_bursts": 3, "hold_n": 2, "cp_min_rho": 0.5, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 7.},
+ "Few false alarms": {"mac_min_frames": 8, "alarm_min_score": 25., "alarm_min_bursts": 4, "confirm_m": 2, "confirm_n": 3, "hold_n": 0, "cp_min_rho": 0.55, "cp_margin": 0.15, "snr_db": 8., "scan_min_evidence": 9.},
 }
 
 

@@ -1,6 +1,6 @@
 # Development handover
 
-State at v2.2.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
+State at v2.3.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
 
 ## Goal
 
@@ -24,6 +24,7 @@ Detect drones, DJI first, at 2.4 GHz with an ADALM-Pluto SDR, later on a rover i
 | `dronedet/detector.py` | DJI patterns (`FPS`), burst naming, alarm tracker |
 | `dronedet/engine.py` | Runs blocks through the detector, on several cores |
 | `dronedet/rc.py` | Hobby remotes |
+| `dronedet/wifi6.py` | Tells DJI's narrow Wi-Fi from Wi-Fi 6 |
 | `dronedet/droneid.py`, `wifi.py`, `ble.py`, `remoteid.py` | Decoders |
 | `dronedet/live.py` | Pluto and simulated live source |
 | `dronedet/params.py` | Parameters and ready-made settings |
@@ -52,6 +53,7 @@ False alarms in v2.0.0: 4 of 90 one-second Bluetooth recordings, 10 of 43 indoor
 
 ## Not proven yet
 
+- The Wi-Fi 6 fix was built on simulated Wi-Fi 6. LTE band 40 (2300-2400 MHz, used in India) has the same 15 kHz timing as OcuSync and could leak into the lowest channel; not tested.
 - No physical Pluto has been used, only an emulator.
 - Hobby remotes, FlySky included, have only been tested on simulated signals.
 - DJI O4 drones (Mini 4 Pro and newer) are untested. Assume they can be missed.
@@ -59,6 +61,7 @@ False alarms in v2.0.0: 4 of 90 one-second Bluetooth recordings, 10 of 43 indoor
 
 ## Next steps
 
+0. Collect real false alarms: live, set "What's really there" to "No drone", tick "Save snapshots that alarm", and study the files in `Captures`. Then run the development recordings again to confirm v2.3.0 misses nothing.
 1. Run `get_datasets.bat` (about 31 GB; the DJI Mini 4 Pro and FlySky FS-i6X matter most).
 2. Check the RFUAV reader on the first real file: sample rate, centre frequency and number type. It was written from the paper's description only.
 3. Test the FlySky decoder on the FS-i6X. The target is a DJI Naza flown with a FlySky FS-i6.

@@ -333,6 +333,7 @@ class Tracker:
         self.p, self.c, self.win, self.ids = p, {}, [], {}
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
         self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
+        self.pool, self.seen, self.nw = p.pool_n, [], 0          # matches of the last few windows, per pattern
 
     def _key(self, b):
         if b["kind"] in ("wifi", "bluetooth", "other"):
@@ -389,14 +390,26 @@ class Tracker:
     def close_window(self, t0, t1, bursts, weak):
         """bursts/weak: detections falling in this window. Returns the window record."""
         p = self.p
-        by = {}
+        # A lone match can be chance, so matches of the same pattern are counted over the last few windows.
+        # A hobby remote whose packet passed its checksum can't be chance and counts as enough by itself.
+        now_ = {}
         for b in bursts:
             if b["kind"].startswith("drone"):
-                by.setdefault("drone_ofdm", []).append(min(b["ev"], p.evidence_cap))
-        s1 = sum(by.get("drone_ofdm", []))
-        n1 = len(by.get("drone_ofdm", []))
-        s2 = sum(min(w["ev"], p.evidence_cap) for w in weak)
-        n2 = len(weak)
+                sure = b["kind"] == "drone_id" or any(f.get("check") for f in b["frames"])
+                q = now_.setdefault(b.get("fp") or b.get("rc") or b["kind"], [0, 0.])
+                q[0] += p.alarm_min_bursts if sure else 1
+                q[1] += max(p.alarm_min_score, p.evidence_cap) if sure else min(b["ev"], p.evidence_cap)
+        for w in weak:                                              # one of these already averages 20 ms of signal
+            q = now_.setdefault("ocusync", [0, 0.])
+            q[0] += p.alarm_min_bursts
+            q[1] += min(w["ev"], p.evidence_cap)
+        self.nw += 1
+        self.seen = [q for q in self.seen if q[0] > self.nw - self.pool] + [(self.nw, k, *v) for k, v in now_.items()]
+        score, n = 0., 0
+        for k in now_:                                              # only patterns heard in this window can raise the alarm
+            a, b_ = sum(q[3] for q in self.seen if q[1] == k), sum(q[2] for q in self.seen if q[1] == k)
+            if (b_ >= p.alarm_min_bursts and a >= p.alarm_min_score, a) > (n >= p.alarm_min_bursts and score >= p.alarm_min_score, score):
+                score, n = a, b_
         idhit = any((f.get("type") == "DJI DroneID" or f.get("remote_id")) for b in bursts for f in b["frames"])
         if idhit:
             self.last_id = t1
@@ -411,7 +424,6 @@ class Tracker:
                 if b["kind"] == "hopper?":
                     g.setdefault(self._key(b), []).append(round(b.get("fabs", b["f"]) / 1e6))
             hop = max([len(v) for v in g.values() if len(v) >= p.hop_min_count and len(set(v)) >= p.hop_min_freqs] or [0])
-        score, n = s1 + s2, n1 + n2
         hit = (score >= p.alarm_min_score and n >= p.alarm_min_bursts) or hop > 0
         now = (idhit and p.id_alarms) or (machit and p.mac_alarms)
         self.hist.append(hit)

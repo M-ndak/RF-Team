@@ -133,6 +133,22 @@ def mavic2_burst(rng):
     return np.concatenate(a)
 
 
+def wifi6(rng, ms, ru, gi=3.2):
+    """802.11ax symbols at 20 MS/s: 12.8 us plus the guard interval, on ru of the 242 tones"""
+    q = np.arange(-122, 123)
+    q = q[abs(q) > 1]
+    if ru < 242:
+        a = int(rng.integers(0, 242 // ru))
+        q = q[a * ru:a * ru + ru]
+    g, lv, o = int(gi * 20), np.array([-3, -1, 1, 3]) / np.sqrt(10), []
+    for _ in range(int(ms * 1e3 / (12.8 + gi))):
+        X = np.zeros(256, complex)
+        X[q] = rng.choice(lv, len(q)) + 1j * rng.choice(lv, len(q))
+        t = np.fft.ifft(X) * 256 / np.sqrt(len(q))
+        o.append(np.r_[t[-g:], t])
+    return np.concatenate(o)
+
+
 def bt_burst(us=1250, rng=None):
     rng = rng or np.random.default_rng(1)
     f = np.repeat(2. * rng.integers(0, 2, us) - 1, 8)

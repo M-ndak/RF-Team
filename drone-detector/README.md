@@ -30,6 +30,7 @@ No Pluto yet? Tick **Simulate** to replay a recording as if it were live, with t
 | Channels | Scan hops over six centres covering 2404-2484 MHz. Stay on one listens to a single 18 MHz slice more often |
 | Gain | Start at 50 dB. Lower it if the app says the signal is too strong, raise it for range |
 | Snapshot | Length of each gap-free capture |
+| Save snapshots that alarm | Keeps the raw signal behind each alarm in `Captures`, so a false alarm can be replayed and studied |
 | What's really there | Tell the app, and it scores its accuracy live |
 
 USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`. The app only receives; it never transmits.
@@ -65,13 +66,13 @@ If you tune parameters on the reserved set, it stops being a fair test.
 4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
 5. **DroneID search**: a matched filter on DJI's known DroneID channels.
 6. **Hobby remotes**: each narrow burst is checked for the fixed bit patterns of FlySky, Spektrum, FrSky, ExpressLRS, Hubsan and common toy drones.
-7. **Alarm rule**: in the default Never miss setting, one match is enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
+7. **Alarm rule**: in the default Never miss setting, two matches of the same pattern within two passes over the channels are enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
 
 | Setting | Use it for |
 |---|---|
-| Never miss (DJI) | The default. Expect false alarms near busy Wi-Fi: 10 of 43 one-second indoor recordings, against 4 of 90 Bluetooth ones |
-| Balanced | Two matches and stronger evidence. Not measured on the full development set yet |
-| Few false alarms | Three matches in two of three windows, like v1. Not measured on the full development set yet |
+| Never miss (DJI) | The default. Not measured on the full development set since v2.3.0; v2.0.0 had false alarms in 10 of 43 one-second indoor recordings and 4 of 90 Bluetooth ones |
+| Balanced | Three matches and stronger evidence. Not measured on the full development set yet |
+| Few false alarms | Four matches in two of three windows, like v1. Not measured on the full development set yet |
 
 | Fingerprint | Spacing | Prefix | Seen on |
 |---|---|---|---|
@@ -110,6 +111,10 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 - DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with: FlySky, Spektrum, FrSky and ExpressLRS are recognised, DJI DT7/DR16 and Futaba are not.
 - Hobby remotes have only been tested on simulated signals. The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
 - Not recognised: FlySky AFHDS 3, FrSky ACCESS, ExpressLRS FLRC modes (F500, F1000), 900 MHz links, Futaba, Graupner HoTT, DJI DT7.
+
+## Several drones at once
+
+Each type is detected separately, so different models show up as separate entries. Two drones of the same model share one entry unless a DroneID, MAC address or transmitter ID tells them apart. A very strong nearby drone can hide a weak one.
 
 ## Credits
 

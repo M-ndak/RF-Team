@@ -97,6 +97,19 @@ class Player:
                     with open(f, "a", encoding="utf8") as h:
                         h.write(("time,event,evidence,what\n" if new else "") + f"{e['time']},{e['event']},{e['score']},\"{e['what']}\"\n")
 
+    def capture(self, i, src, truth):
+        """save the snapshot behind an alarm, so a false one can be replayed and studied. 16-bit IQ, about 4 MB each"""
+        if self.caps >= 100 or i["iq"] is None or not any(w["hit"] for w in i["windows"]):
+            return
+        d = os.path.join(ARGS.folder if os.path.isdir(ARGS.folder) else os.path.join(ROOT, "results"), "Captures")
+        os.makedirs(d, exist_ok=True)
+        x = i["iq"]
+        a = max(float(np.abs(x.view(np.float32)).max()), 1e-9)
+        n = f"alarm_{ {1: 'drone', 0: 'nodrone'}.get(truth, 'unknown') }_{time.strftime('%Y%m%d_%H%M%S')}_{self.caps:03d}_{src.fs / 1e6:g}MSps_{i['fc'] / 1e6:g}MHz.cs16"
+        (x.view(np.float32) / a * 32000).astype("<i2").tofile(os.path.join(d, n))
+        self.caps += 1
+        self.st["caps"] = {"n": self.caps, "dir": d}
+
     def play(self, q):
         self.stop()
         g = self.gen
@@ -104,7 +117,7 @@ class Player:
         src, lab = self.source(q)
         lv = bool(q.get("live"))
         self.reset()
-        self.on = False
+        self.on, self.caps = False, 0
         self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
                                               "plan": getattr(src, "plan", [src.fc]), "sweep": getattr(src, "dwell", 0) * len(getattr(src, "plan", [])), "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
                                               **lab, "expect": iqio.expect(lab.get("drone"), lab.get("set"))})
@@ -128,6 +141,8 @@ class Player:
                         del self.st["blocks"][:200]
                     self.st["rx"] = {"coverage": src.coverage, "clip": src.clip, "gain": src.gain, "fc": i["fc"]}
                     self.log(i)
+                    if q["live"].get("save"):
+                        self.capture(i, src, lab.get("truth"))
                 self.st["candidates"] = i["tracker"].candidates()
                 self.st["ids"], self.tr = dict(i["tracker"].ids), i["tracker"]
                 self.st["dec"] = i["tracker"].decoded()
@@ -219,7 +234,7 @@ class Evaluator:
                            "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 
-RULES = 3
+RULES = 4
 PLAYER, EVAL = Player(), Evaluator()
 
 
