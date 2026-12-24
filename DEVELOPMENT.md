@@ -1,6 +1,6 @@
 # Development handover
 
-State at v2.1.1. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
+State at v2.2.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
 
 ## Goal
 
@@ -59,8 +59,8 @@ False alarms in v2.0.0: 4 of 90 one-second Bluetooth recordings, 10 of 43 indoor
 
 ## Next steps
 
-1. Download from [RFUAV](https://huggingface.co/datasets/Xulixia/RFUAV/tree/main): `FLYSKY FS I6X`, `DJI MINI4 PRO`, `FLYSKY EL 18`, `FUTABA T14SG` (about 11 GB).
-2. Add an RFUAV reader to `iqio.py`. The recordings are reported to be 100 MS/s with float32 IQ and an XML file for the centre frequency; check this on the first file. The app now reads `.iq` as 16-bit integers, which would be wrong for them.
+1. Run `get_datasets.bat` (about 31 GB; the DJI Mini 4 Pro and FlySky FS-i6X matter most).
+2. Check the RFUAV reader on the first real file: sample rate, centre frequency and number type. It was written from the paper's description only.
 3. Test the FlySky decoder on the FS-i6X. The target is a DJI Naza flown with a FlySky FS-i6.
 4. Test DJI O4 on the Mini 4 Pro and learn its pattern if needed.
 5. Add Futaba, FrSky ACCESS, FlySky AFHDS 3, ExpressLRS F500/F1000 and Graupner HoTT.

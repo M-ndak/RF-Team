@@ -44,6 +44,7 @@ Choose **Reserved** on the Accuracy tab for an honest score. The rule is in `iqi
 |---|---|---|
 | DroneDetect | Bluetooth folder: all Air 2S and Disco; takes 00 and 01 of Inspire 2, Mavic Mini, Mavic Pro, Mavic 2 | Everything else: takes 02-04 of those four, all Phantom 4, and the whole CLEAN, WIFI and BOTH folders |
 | NIST | First 90 captures of each file | Last 90 of each file |
+| RFUAV | First half of each model's files, by name | The rest |
 
 If you tune parameters on the reserved set, it stops being a fair test.
 
@@ -53,6 +54,7 @@ If you tune parameters on the reserved set, it stops being a fair test.
 |---|---|---|
 | DroneDetect | drone | Read straight from the `.zip`. Don't unpack it: 66 GB becomes about 375 GB. A `.zip` still downloading works too, for the files already complete |
 | NIST Wi-Fi/Bluetooth | no drone | `.h5` files |
+| RFUAV | drone | Run `get_datasets.bat`. Saved to `RFUAV\<model>` in the datasets folder. Needs 7-Zip. Mavic 3 Pro, Avata 2 and FPV Combo are left out because they were recorded at 5.8 GHz |
 | Anything else | by name | Put `drone`/`dji` or `nodrone`/`background` in the name, and the rate and centre like `_20MSps_2437MHz`. Types: .cf32 .dat .cs16 .iq .bin .cs8 .cu8 .sigmf-data |
 
 ## How it decides

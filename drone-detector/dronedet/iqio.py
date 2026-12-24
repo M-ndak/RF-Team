@@ -27,6 +27,53 @@ EXPECT = {"DJI Air 2S": (_OCU, _WIFI), "DJI Mavic Pro": (_OCU, _WIFI), "DJI Mavi
           "Parrot Disco": ("Not a DJI drone, so it has no DroneID", "Expected: it uses a Wi-Fi link")}
 
 
+# RFUAV (arXiv 2503.09033): 100 MS/s, float32 IQ, one folder per model with an XML file beside the data.
+# Centre frequencies from the paper's table, used when the XML is missing.
+RFUAV_FC = {"DJI MINI4 PRO": 2450e6, "DJI MINI3": 2470e6, "DJI MAVIC3 PRO": 5800e6, "DJI AVATA2": 5770e6, "DJI FPV COMBO": 5760e6}
+
+
+def rfuav_model(name):
+    m = re.search(r"(?:^|/)RFUAV/([^/]+)/", name.replace("\\", "/"), re.I)
+    return m[1] if m else None
+
+
+def rfuav_xml(path):
+    """(sample rate, centre frequency) from the XML beside a recording, in Hz; None where it says nothing usable"""
+    d = os.path.dirname(path)
+    c = [os.path.splitext(path)[0] + ".xml"]
+    try:
+        c += sorted(os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith(".xml"))
+    except OSError:
+        pass
+    for p in c:
+        try:
+            t = open(p, encoding="utf8", errors="replace").read(200000)
+        except OSError:
+            continue
+        o = []
+        for tag, lo, hi in (("SampleRate", 1e6, 1e9), ("CenterFrequency", 3e8, 7e9)):
+            m = re.search(tag + r"[^>]*>\s*([\d.eE+]+)\s*([kMG]?)", t, re.I)
+            v = None
+            if m:
+                try:
+                    v = float(m[1]) * {"k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}.get(m[2], 1)
+                    v = next((v * k for k in (1, 1e3, 1e6, 1e9) if lo <= v * k <= hi), None)      # some files give MHz or GHz
+                except ValueError:
+                    v = None
+            o.append(v)
+        return tuple(o)
+    return None, None
+
+
+def is_float(path):
+    """float32 IQ or 16-bit integers? Integers read as floats give absurd sizes."""
+    with open(path, "rb") as f:
+        f.seek(min(os.path.getsize(path) // 2, 1 << 20) // 8 * 8)
+        a = np.frombuffer(f.read(1 << 15), "<f4")
+    a = np.abs(a[a != 0])
+    return bool(len(a)) and bool(np.isfinite(a).all()) and float(np.log10(a.max() / np.median(a) + 1e-30)) < 6 and 1e-12 < float(a.max()) < 1e7
+
+
 def expect(drone, dset=""):
     a = EXPECT.get(drone, ("", ""))
     return {"droneid": a[0], "mac": a[1], "remoteid": _RID if dset == "DroneDetect" else "", "rc": "This drone uses its own link, not a hobby remote" if drone in EXPECT else ""}
@@ -97,6 +144,9 @@ def label(name):
     m = re.search(r"(?:^|_)(AIR|DIS|INS|MIN|MA1|MP1|MAV|MP2|PHA)_([01]{2})([01]{2})_(\d\d)", b.upper())
     if m:
         return {"truth": 1, "drone": MODELS[m[1]], "interference": INTF[m[2]], "mode": MODE.get(m[3], m[3]), "set": "DroneDetect"}
+    if rfuav_model(name):
+        d = rfuav_model(name)
+        return {"truth": 1, "drone": d.replace("MINI4 PRO", "Mini 4 Pro").replace("MINI3", "Mini 3") if d.startswith("DJI") else d, "interference": "unknown", "mode": "", "set": "RFUAV"}
     if "NIST" in u or re.search(r"[25]_?4?GHZ_(INDOOR|OUTDOOR|BLUETOOTH)", u):
         s = "Wi-Fi + Bluetooth" if "BLUETOOTH" in u else "Wi-Fi"
         return {"truth": 0, "drone": "none", "interference": s, "mode": "", "set": "NIST"}
@@ -115,11 +165,20 @@ def splits(ids):
         if ".h5#" in i:
             keys.setdefault(i.split("#")[0], []).append(i)
     first = {k for v in keys.values() for k in sorted(v)[:90]}
+    # RFUAV: in each model's folder the first half of the files (by name) is for development, the rest is reserved
+    packs, half = {}, set()
+    for i in ids:
+        if rfuav_model(i):
+            packs.setdefault(rfuav_model(i), []).append(i)
+    for v in packs.values():
+        half.update(sorted(v)[:(len(v) + 1) // 2])
     out = {}
     for i in ids:
         l, u = label(i), i.replace("\\", "/").upper()
         if l["set"] == "NIST":
             out[i] = "dev" if i in first or ".h5#" not in i else "test"
+        elif l["set"] == "RFUAV":
+            out[i] = "dev" if i in half else "test"
         elif l["set"] == "DroneDetect":
             b = os.path.basename(u)
             seen = b.startswith(("AIR", "DIS")) or re.search(r"_0[01]\.", b) or "TEST_CLIPS" in u or "MSPS" in u
@@ -133,6 +192,8 @@ def guess(name):
     """(fs, fc, passband half-width)"""
     if label(name)["set"] == "DroneDetect":
         g = [60e6, 2437.5e6, 17e6]
+    elif label(name)["set"] == "RFUAV":
+        return 100e6, RFUAV_FC.get(rfuav_model(name).upper(), 2440e6), 42e6
     elif label(name)["set"] == "NIST":
         g = [30e6, 5825e6 if re.search(r"5GHZ", name.upper()) else 2437e6, 15e6]
     else:
@@ -161,6 +222,10 @@ class Source:
         self.path = path
         ext = os.path.splitext(self.member or path)[1].lower()
         self.fmt = fmt or EXT.get(ext, "cs16")
+        if rfuav_model(sid) and not self.member:
+            r, c = rfuav_xml(path)
+            g = (r or g[0], c or g[1], min(42e6, (r or g[0]) * .42))
+            self.fmt = fmt or ("cf32" if is_float(path) else "cs16")
         meta = os.path.splitext(path)[0] + ".sigmf-meta"
         if ext == ".sigmf-data" and os.path.exists(meta):
             j = json.load(open(meta))

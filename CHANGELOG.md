@@ -2,6 +2,16 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.2.0 (2026-12-24)
+
+### Added
+- `get_datasets.bat` downloads and unpacks 12 RFUAV recordings made in the 2.4 GHz band (about 31 GB): DJI Mini 4 Pro and Mini 3, FlySky, Futaba, FrSky and a Jumper T14
+- Reader for RFUAV recordings: 100 MS/s float32 IQ, with sample rate and centre frequency taken from the XML file beside them
+- Reserved rule for RFUAV: the first half of each model's files, by name, is for development, the rest is reserved
+
+### Not tested yet
+- The reader has only been run on a made-up file in the format the paper describes. No detection rule has been changed from RFUAV data yet
+
 ## v2.1.1 (2026-12-24)
 
 ### Fixed
