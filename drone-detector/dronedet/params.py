@@ -14,7 +14,7 @@ SPEC = [
  ("rc_alarms", True, 0, 1, 1, "Alarm rule", "A recognised hobby remote raises an alarm. The same remotes also fly model planes and drive cars."),
  ("id_hold_ms", 2000, 0, 20000, 100, "Alarm rule", "Keep the alarm on this long after a decoded ID. DJI repeats DroneID only about every 600 ms, and changes channel."),
  ("mac_alarms", True, 0, 1, 1, "Alarm rule", "A frame from a drone maker's MAC address or network name raises an alarm."),
- ("ble_mac_alarms", False, 0, 1, 1, "Alarm rule", "Alarm on any Bluetooth advertisement from a drone maker's address. Off, because their cameras, gimbals and microphones send these too. Remote ID over Bluetooth alarms either way."),
+ ("ble_mac_alarms", True, 0, 1, 1, "Alarm rule", "A Bluetooth advertisement from a drone maker's address raises an alarm, even if the drone is not flying. Put your own devices in known_devices.txt instead of turning this off."),
  ("mac_min_frames", 1, 1, 200, 1, "Alarm rule", "Frames needed over the last N windows. Every frame has passed its checksum, so 1 is enough. A quiet drone sends only about 10 a second."),
  ("hopper_alarms", False, 0, 1, 1, "Alarm rule", "Unknown frequency hoppers raise an alarm. Finds more drone types but causes more false alarms."),
  ("cp_min_rho", 0.4, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum symbol-pattern match (0-1). Drone bursts measured 0.9 to 0.99, Bluetooth 0.2, Wi-Fi 0.05."),

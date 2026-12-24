@@ -6,7 +6,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [R, os.path.join(R, "tests")]
 import numpy as np
 import synth as S
-from dronedet import ble, engine, iqio, live, wifi
+from dronedet import ble, detector as D, engine, iqio, live, wifi
 from dronedet.params import Params
 
 bad = 0
@@ -61,11 +61,16 @@ if __name__ == "__main__":
         check(n, r["alarm"] == want)
     x = S.noise(int(1.0 * fs), .1, 12)                    # something from DJI advertising over Bluetooth, no Remote ID
     for t in np.arange(.01, .99, .1):
-        x = S.place(x, S.ble_adv(bytes([2, 1, 6]), addr="e47a2c112233", random=False), 8e6, fs, t, -11e6)
-    for on in (False, True):
-        r = engine.run(Mem(x, fs, 2437e6), Params({"ble_mac_alarms": on}))
-        seen = any("e4:7a:2c:11:22:33" in c["label"] for c in r["candidates"])
-        check("DJI Bluetooth advertisement " + ("alarms when switched on" if on else "is listed but raises no alarm"), seen and r["alarm"] == on)
+        x = S.place(x, S.ble_adv(bytes([15, 9]) + b"DJI-AIR3S-TEST", addr="e47a2c112233", random=False), 8e6, fs, t, -11e6)
+    keep = D.known_devices
+    for known in (set(), {"e4:7a:2c:11:22:33"}):
+        D.known_devices = lambda: known
+        r = engine.run(Mem(x, fs), Params())
+        seen = any("DJI-AIR3S-TEST e4:7a:2c:11:22:33" in c["label"] for c in r["candidates"])
+        check("DJI Bluetooth name is read; " + ("a device in known_devices.txt raises no alarm" if known else "an unknown one raises an alarm"), seen and r["alarm"] == (not known))
+    D.known_devices = keep
+    for n, rate, want in (("ordinary Wi-Fi is rejected", 20e6, True), ("half-speed 10 MHz Wi-Fi is kept", 10e6, False)):
+        check("10 MHz Wi-Fi check: " + n, D.plain_wifi(S.place(S.noise(int(2e-3 * fs), .1), S.ofdm6(S.beacon()), rate, fs, 2e-4, 0.), fs, 0.) == want)
     import app
     class Broken:                                        # worker processes that run out of memory
         def submit(s, *a):

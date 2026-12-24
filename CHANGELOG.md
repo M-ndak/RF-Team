@@ -2,6 +2,19 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.4.2 (2026-12-24)
+
+### Fixed
+- v2.4.1 was wrong to silence Bluetooth advertisements from drone makers. The device behind those alarms names itself as a DJI Air 3S, so they were correct. They raise the alarm again
+- Ordinary Wi-Fi was sometimes reported as a 10 MHz drone Wi-Fi link. The match is now dropped if the burst repeats after 3.2 us (ordinary) rather than 6.4 us. Seen in a live snapshot
+
+### Added
+- The Bluetooth name of a device is shown, such as DJI-AIR3S-1A2B
+- `known_devices.txt`: your own devices' MAC addresses. They are listed but raise no alarm by address
+
+### Known problem
+- Live snapshots also hold OcuSync matches that could not be confirmed as either a drone or a false alarm
+
 ## v2.4.1 (2026-12-24)
 
 ### Changed

@@ -31,6 +31,16 @@ def _crc(bits):
     return r[::-1]
 
 
+def _name(ad):
+    """the device name, such as DJI-AIR3S-1A2B"""
+    i = 0
+    while i + 1 < len(ad) and ad[i]:
+        if ad[i + 1] in (8, 9):
+            return "".join(c for c in ad[i + 2:i + 1 + ad[i]].decode("utf8", "replace") if c.isprintable())
+        i += 1 + ad[i]
+    return ""
+
+
 def decode_burst(x, fs, f_offset, fc_abs):
     ch = next((c for f, c in ADV.items() if abs(f - fc_abs) < 0.7e6), None)
     if ch is None:
@@ -62,6 +72,9 @@ def decode_burst(x, fs, f_offset, fc_abs):
             p = by[2:2 + n]
             r = {"frame": "BLE " + _PDU[by[0] & 7] if (by[0] & 15) < 8 else "BLE", "tx": ":".join(f"{v:02x}" for v in p[5::-1]),
                  "phy": f"BLE ch{ch}", "random_addr": bool(by[0] & 0x40), "t": h / 1e6}
+            name = _name(p[6:])
+            if name:
+                r["model"] = name
             rid = remoteid.from_ble_ad(p[6:])
             if rid:
                 r["remote_id"] = rid

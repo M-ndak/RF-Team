@@ -23,6 +23,15 @@ def drone_vendor(fr):
     return None
 
 
+def known_devices():
+    """MAC addresses in known_devices.txt (one per line, # starts a comment): listed, but they raise no alarm by address"""
+    try:
+        with open(os.path.join(os.path.dirname(HERE), "known_devices.txt"), encoding="utf8") as f:
+            return {q.split("#")[0].strip().lower().replace("-", ":") for q in f} - {""}
+    except OSError:
+        return set()
+
+
 # ------------------------------------------------------------------ fingerprint
 def _fold(p, e, T, w):
     """best prefix-window correlation over all symbol timings, folding at period T"""
@@ -290,9 +299,21 @@ def analyse(x, fs, fc, b, p, budget):
     return classify(x, s, fs, fc, b, p, budget, i0, i1, g)
 
 
+def plain_wifi(s, fs, f):
+    """True if a 10 MHz Wi-Fi match is ordinary Wi-Fi: that repeats after 3.2 us, the half-speed kind after 6.4 us"""
+    y = extract(s, fs, f, 9e6, 20e6)
+    y = y[slice(*refine(y, 20e6))]
+    if len(y) < 256:
+        return False
+    a, b = (abs(np.vdot(y[:-n], y[n:])) for n in (64, 128))
+    return bool(a > b)
+
+
 def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     """name the burst and decode what it carries"""
     if b.get("fp") == "ocusync4" and not o4_prefix(x, fs, b["f"], b["bw"], b["t"], b["dur"]):
+        b["fp"] = None
+    if b.get("fp") == "wifi10" and p.wifi_reject and plain_wifi(s[:int(8e-3 * fs)], fs, b["f"]):
         b["fp"] = None
     if b.get("fp"):
         b["kind"] = "drone_wifi" if b["fp"].startswith("wifi") else "drone_control" if b["bw"] < 3e6 else "drone_video"
@@ -358,6 +379,7 @@ class Tracker:
     def __init__(self, p):
         self.p, self.c, self.win, self.ids = p, {}, [], {}
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
+        self.known = known_devices()
         self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
         self.pool, self.seen, self.nw = p.pool_n, [], 0          # matches of the last few windows, per pattern
 
@@ -441,7 +463,7 @@ class Tracker:
             self.last_id = t1
         idhit = idhit or t1 - self.last_id <= p.id_hold_ms / 1e3 + 1e-6
         self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"]
-                            if f.get("type") != "DJI DroneID" and (p.ble_mac_alarms or not str(f.get("phy", "")).startswith("BLE"))))
+                            if f.get("type") != "DJI DroneID" and (f.get("tx") or f.get("rx")) not in self.known and (p.ble_mac_alarms or not str(f.get("phy", "")).startswith("BLE"))))
         rec = self.mac[-p.confirm_n:]
         machit = sum(rec) >= p.mac_min_frames and sum(v > 0 for v in rec) >= self.m
         hop = 0
@@ -552,10 +574,10 @@ class Tracker:
                 continue                                            # already listed as a signal
             if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE"):
                 strong = e["class"] not in ("Wi-Fi", "BLE")
-                quiet = e["class"] == "BLE" and not p.ble_mac_alarms
+                quiet = k.removeprefix("to ") in self.known or (e["class"] == "BLE" and not p.ble_mac_alarms)
                 out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}" + ("" if strong else f" {k.removeprefix('to ')}"), "kind": "id", "strong": True,
                             "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and not quiet and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
                             "rho": 0, "ctrl": 0, "us": 0, "bw": 0, "score": 0, "per_window": 0, "first": e["first"], "last": e["last"],
-                            "why": "decoded identity with valid checksum" if strong else ("Bluetooth address belongs to a drone maker; it may be a camera or other accessory, so it does not raise the alarm" if quiet else "MAC address or network name belongs to a drone maker") + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
+                            "why": "decoded identity with valid checksum" if strong else ("address belongs to a drone maker, but it is in known_devices.txt or Bluetooth alarms are off, so it does not raise the alarm" if quiet else "MAC address or network name belongs to a drone maker") + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
         o = {"DRONE": 0, "possible": 1, "ruled out": 2}
         return sorted(out, key=lambda q: (o[q["verdict"]], -q["score"], -q["bursts"]))
