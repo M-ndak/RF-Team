@@ -2,6 +2,20 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.3.1 (2026-12-24)
+
+No detection rule or threshold changed.
+
+### Fixed
+- Live, automatic gain: the Pluto's own "slow attack" loop raised the gain between bursts, so strong bursts clipped. The app now sets the gain itself, fixed during each snapshot and remembered for each channel. A clipped snapshot is received again at lower gain
+- RFUAV split: with one folder per video bandwidth (Mini 3), all 10 MHz files were development and all 20 MHz files reserved. The split is now made inside each folder. No RFUAV recording had been used for a detection rule
+
+### Added
+- `tools/regress.py`, which scores the development recordings and compares with an earlier version's scores
+
+### Not tested yet
+- The new gain control has only run against a stand-in in the self test, not a physical Pluto
+
 ## v2.3.0 (2026-12-24)
 
 Fewer false alarms on busy indoor Wi-Fi.

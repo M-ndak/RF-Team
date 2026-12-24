@@ -10,6 +10,22 @@ from .dsp import extract
 # centres that together cover 2404-2483 MHz, every 2.4 GHz DroneID channel from 2414.5 up, and Wi-Fi channels 1, 6 and 11
 SCAN = [2413.2e6, 2429.5e6, 2437.0e6, 2444.5e6, 2460.8e6, 2474.5e6]
 SETTLE = 1.0e-3          # s thrown away after tuning
+# Automatic gain is done here, not by the Pluto. Its own "slow attack" loop turns the gain up in the quiet between
+# bursts, so the next burst clips. Here the gain is fixed during each snapshot and remembered for each channel.
+AGC_START, AGC_MIN, AGC_MAX = 40, 0, 64          # dB
+AGC_LOW, AGC_HIGH, AGC_AIM = 500, 1800, 1200     # peak sample size wanted, out of 2047
+CLIP_AT = 2040
+CLIP_BAD = 2e-4                                  # share of clipped samples that spoils a snapshot
+
+
+def agc_step(gain, peak, clipped):
+    """the gain for the next snapshot on this channel. Down fast, up slowly, so a strong burst doesn't come back clipped."""
+    if clipped > CLIP_BAD:
+        return max(AGC_MIN, gain - 12)
+    if peak > AGC_HIGH or peak < AGC_LOW:
+        d = 20 * np.log10(AGC_AIM / max(peak, 1.0))
+        return int(round(min(AGC_MAX, max(AGC_MIN, gain + min(d, 3.0)))))
+    return gain
 
 
 class LiveError(RuntimeError):
@@ -53,6 +69,7 @@ class PlutoSource(LiveSource):
     def __init__(self, uri="ip:192.168.2.1", plan=SCAN, fs=20e6, dwell=0.05, gain=50, auto=False):
         super().__init__(plan, fs, dwell)
         self.uri, self.set_gain, self.auto, self.sdr, self.tuned = uri, gain, auto, None, None
+        self.gains, self.applied = {}, None          # automatic gain: dB per channel, and what the Pluto is set to
 
     def open(self):
         try:
@@ -71,9 +88,8 @@ class PlutoSource(LiveSource):
             s._ctx.set_timeout(5000)
             s.sample_rate = int(self.fs)
             s.rx_rf_bandwidth = int(min(self.fs, 20e6))
-            s.gain_control_mode_chan0 = "slow_attack" if self.auto else "manual"
-            if not self.auto:
-                s.rx_hardwaregain_chan0 = int(self.set_gain)
+            s.gain_control_mode_chan0 = "manual"
+            s.rx_hardwaregain_chan0 = AGC_START if self.auto else int(self.set_gain)
             s.tx_hardwaregain_chan0 = -89                    # nothing is ever transmitted; keep the transmitter at minimum
         except Exception as x:
             raise LiveError(f"The Pluto refused a setting: {x}") from x
@@ -84,22 +100,37 @@ class PlutoSource(LiveSource):
         self.sdr, self.skip = s, int(SETTLE * self.fs)
         s.rx_buffer_size = int(self.dwell * self.fs) + self.skip
 
-    def grab(self, fc, n):
+    def _receive(self, fc, gain):
         s = self.sdr
         try:
             s.rx_destroy_buffer()                            # starting a new buffer guarantees fresh samples
             if fc != self.tuned:
                 s.rx_lo = int(fc)
                 self.tuned = fc
-            x = np.asarray(s.rx())
-            if self.auto:
-                self.gain = float(s.rx_hardwaregain_chan0)
+            if gain is not None and gain != self.applied:
+                s.rx_hardwaregain_chan0 = gain
+                self.applied = gain
+            return np.asarray(s.rx())
         except Exception as x:
             raise LiveError(f"Lost contact with the Pluto ({x}). Check the cable and press Start again.") from x
-        x = x[self.skip:self.skip + n]
-        if len(x) < n:
-            raise LiveError("The Pluto returned too few samples. Try a shorter snapshot.")
-        self.clip = float(np.mean((np.abs(x.real) >= 2040) | (np.abs(x.imag) >= 2040)))
+
+    def grab(self, fc, n):
+        g = self.gains.get(fc, AGC_START) if self.auto else None
+        for attempt in range(4):
+            x = self._receive(fc, g)[self.skip:self.skip + n]
+            if len(x) < n:
+                raise LiveError("The Pluto returned too few samples. Try a shorter snapshot.")
+            size = np.maximum(np.abs(x.real), np.abs(x.imag))
+            self.clip = float(np.mean(size >= CLIP_AT))
+            if not self.auto:
+                self.gain = None
+                break
+            self.gain = g
+            nxt = agc_step(g, float(np.percentile(size, 99.95)), self.clip)
+            self.gains[fc] = nxt
+            if self.clip <= CLIP_BAD or nxt == g or attempt == 3:
+                break
+            g = nxt                                          # clipped: take this snapshot again at lower gain
         return (x / 2048.0).astype(np.complex64)
 
     def close(self):
@@ -109,7 +140,7 @@ class PlutoSource(LiveSource):
             except Exception:
                 pass
             self.sdr = None
-        self.tuned = None
+        self.tuned = self.applied = None
 
 
 class SimSource(LiveSource):

@@ -165,11 +165,12 @@ def splits(ids):
         if ".h5#" in i:
             keys.setdefault(i.split("#")[0], []).append(i)
     first = {k for v in keys.values() for k in sorted(v)[:90]}
-    # RFUAV: in each model's folder the first half of the files (by name) is for development, the rest is reserved
+    # RFUAV: in every folder that holds recordings, the first half of the files (by name) is for development and the
+    # rest is reserved. Per folder, so that a model with one folder per video bandwidth is developed and tested on both.
     packs, half = {}, set()
     for i in ids:
         if rfuav_model(i):
-            packs.setdefault(rfuav_model(i), []).append(i)
+            packs.setdefault(os.path.dirname(i.replace("\\", "/")), []).append(i)
     for v in packs.values():
         half.update(sorted(v)[:(len(v) + 1) // 2])
     out = {}

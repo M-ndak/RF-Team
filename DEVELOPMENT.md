@@ -1,6 +1,6 @@
 # Development handover
 
-State at v2.3.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
+State at v2.3.1. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
 
 ## Goal
 
@@ -11,6 +11,7 @@ Detect drones, DJI first, at 2.4 GHz with an ADALM-Pluto SDR, later on a rover i
 - Never open reserved recordings while developing. `iqio.splits` decides which are reserved; use only those it marks `dev`.
 - Every change gets a CHANGELOG entry, a new `__version__` in `dronedet/__init__.py`, a commit and a tag.
 - Run `python tests/selftest.py` before each release. It must end with "All good".
+- Before a change to detection rules, score the DroneDetect and NIST development recordings with `tools/regress.py`, and compare after. They are kept on a different computer from the RFUAV files.
 - If the alarm rules or their defaults change, raise `RULES` in `app.py` so that old saved parameters are dropped.
 - Say what was tested on real recordings and what only on simulated signals.
 

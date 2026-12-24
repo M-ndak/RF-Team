@@ -13,6 +13,8 @@ Double-click `run_app.bat` (needs Python 3.10+). A page opens at http://127.0.0.
 | Decoded IDs | DroneID, drone MAC address and Remote ID: decoded or not, per drone and per recording |
 | Features | 19 measurements for each signal, and a CSV of every burst |
 
+`python tools/regress.py "D:\Drone Datasets" baseline.json` scores the development recordings; add `--compare baseline.json` after a change to see what got worse.
+
 `python make_example.py "D:\Drone Datasets\Examples"` writes a made-up Remote ID recording to try.
 
 Other commands: `python tests/selftest.py` checks everything. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
@@ -28,7 +30,7 @@ No Pluto yet? Tick **Simulate** to replay a recording as if it were live, with t
 | Setting | Meaning |
 |---|---|
 | Channels | Scan hops over six centres covering 2404-2484 MHz. Stay on one listens to a single 18 MHz slice more often |
-| Gain | Start at 50 dB. Lower it if the app says the signal is too strong, raise it for range |
+| Gain | Tick **Automatic**: the app sets it for each channel, between 0 and 64 dB. By hand, try 30-40 dB next to a laptop, phone or router, and 50-60 dB outdoors away from them |
 | Snapshot | Length of each gap-free capture |
 | Save snapshots that alarm | Keeps the raw signal behind each alarm in `Captures`, so a false alarm can be replayed and studied |
 | What's really there | Tell the app, and it scores its accuracy live |

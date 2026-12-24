@@ -118,7 +118,7 @@ class Player:
         lv = bool(q.get("live"))
         self.reset()
         self.on, self.caps = False, 0
-        self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
+        self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "auto": lv and bool(q["live"].get("auto")), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
                                               "plan": getattr(src, "plan", [src.fc]), "sweep": getattr(src, "dwell", 0) * len(getattr(src, "plan", [])), "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
                                               **lab, "expect": iqio.expect(lab.get("drone"), lab.get("set"))})
         pace, t0 = float(q.get("pace") or 0), time.time()

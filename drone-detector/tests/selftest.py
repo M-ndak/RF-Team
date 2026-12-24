@@ -121,6 +121,35 @@ if __name__ == "__main__":
     seen = []
     engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 70)
     check("Live scan: alarm starts, then clears after the drone leaves", any(seen[:2]) and all(seen[2:40]) and not any(seen[-10:]))
+    # automatic gain next to a strong transmitter, on a stand-in for the Pluto's receiver
+    class Radio:
+        def __init__(s):
+            s.rx_hardwaregain_chan0, s.rx_lo, s.level, s.r = 40, 0, 0.0, np.random.default_rng(5)
+
+        def rx_destroy_buffer(s):
+            pass
+
+        def rx(s):
+            x = 2.0 * (s.r.standard_normal(s.rx_buffer_size) + 1j * s.r.standard_normal(s.rx_buffer_size))
+            x[5000:9000] += s.level                          # one short, strong burst
+            x *= 10 ** (s.rx_hardwaregain_chan0 / 20) / 10
+            return np.clip(x.real, -2048, 2047) + 1j * np.clip(x.imag, -2048, 2047)
+    u = live.PlutoSource(auto=True)
+    u.sdr, u.skip, radio = Radio(), 100, None
+    radio, u.sdr.rx_buffer_size = u.sdr, int(u.dwell * u.fs) + u.skip
+    n = int(u.dwell * u.fs)
+    radio.level = 0.0
+    for _ in range(12):
+        u.grab(2437e6, n)
+    check("Auto gain: climbs on a quiet channel", u.gain >= 55)
+    radio.level = 300.0
+    u.grab(2437e6, n)
+    check("Auto gain: a strong burst is received again without clipping", u.clip <= live.CLIP_BAD and u.gain < 40)
+    u.grab(2460.8e6, n)
+    check("Auto gain: each channel keeps its own gain", u.gains[2437e6] < 40 and u.gains[2460.8e6] <= live.AGC_START)
+    ids = [f"D/RFUAV/DJI MINI3/DJI MINI3/VTSBW={b}/pack2_{i}-{i + 1}s.iq" for b in (10, 20) for i in range(4)]
+    sp = iqio.splits(ids)
+    check("RFUAV split: every folder has development and reserved files", [sp[i] for i in ids] == ["dev", "dev", "test", "test"] * 2)
     for p in sorted(glob.glob(os.path.join(R, "test_clips", "*"))):
         t = iqio.label(p)["truth"]
         if t is not None:
