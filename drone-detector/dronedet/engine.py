@@ -5,7 +5,7 @@ from multiprocessing import shared_memory
 import numpy as np
 from scipy import fft as sfft
 from . import detector as D
-from . import droneid, native
+from . import droneid, native, rc
 from .params import Params
 
 BLOCK = 0.1       # s
@@ -27,7 +27,7 @@ def picture(raw, skip):
 def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     """everything that can be done on one block alone. x starts with nt samples repeated from the block before."""
     p = pd if isinstance(pd, Params) else Params(pd)
-    T, budget, skip = len(x) / fs, [p.dec_max_per_block], nt / fs
+    T, budget, skip = len(x) / fs, [p.dec_max_per_block, p.rc_max_per_block], nt / fs
     nf = sfft.next_fast_len(int(round(fs / 58.6e3)))
     dt = nf / fs
     hits, img = [], None
@@ -52,7 +52,14 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     def outside(t, dur):
         """in the repeated part (seen before) or cut off by the end (seen whole next time)"""
         return (nt and t + dur <= skip - 3 * dt) or (not last and t + dur > T - 3 * dt and dur < CARRY * 0.8)
-    keep = [D.analyse(x, fs, fc, b, p, budget) for b in bs if not outside(b["t"], b["dur"])]
+    keep = [D.analyse(x, fs, fc, b, p, budget) for b in sorted(bs, key=lambda b: -b["snr"]) if not outside(b["t"], b["dur"])]
+    if p.dec_rc:
+        for t, d, f in rc.narrow_bursts(x, fs, half):
+            if outside(t, d):
+                continue
+            r = rc.frsky(x[max(0, int((t - 6e-4) * fs)):int((t + d + 6e-4) * fs)], fs, f)
+            if r:
+                keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": 2e5, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
     drone = [b for b in keep if b["kind"].startswith("drone")]
     weak = []
     for h in sorted((h for h in hits if h["kind"] == 1), key=lambda h: -h["ev"]):
@@ -75,7 +82,7 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
                          "fp": "ocusync", "zc": h["rho"], "frames": [d]})
     for h in (h for h in hits if h["kind"] == 2):
         weak.append({**h, "kind": "drone_weak", "fp": None, "us": 2e4, "snr": 0., "frames": []})
-    return keep, weak, img
+    return sorted(keep, key=lambda b: b["t"]), weak, img
 
 
 def _remote(name, n, *a):

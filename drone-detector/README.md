@@ -62,7 +62,8 @@ If you tune parameters on the reserved set, it stops being a fair test.
 3. **Channel scan**: the same test slid along every channel, whether or not a burst is visible. The main protection against misses.
 4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
 5. **DroneID search**: a matched filter on DJI's known DroneID channels.
-6. **Alarm rule**: in the default Never miss setting, one match is enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
+6. **Hobby remotes**: each narrow burst is checked for the fixed bit patterns of FlySky, Spektrum, FrSky, ExpressLRS, Hubsan and common toy drones.
+7. **Alarm rule**: in the default Never miss setting, one match is enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
 
 | Setting | Use it for |
 |---|---|
@@ -104,9 +105,13 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 - DroneID serials and pilot positions are personal data. Monitor only drones you have permission to.
 
 - Newer DJI drones with O4 (Mini 4 Pro, Air 3, Mavic 3 Pro and later) have not been tested, and may use patterns the detector doesn't know.
-- DJI Naza is a flight controller, not a radio. The DT7/DR16, Futaba or other radio wired to it uses spread-spectrum hopping that this detector does not recognise.
+- DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with: FlySky, Spektrum, FrSky and ExpressLRS are recognised, DJI DT7/DR16 and Futaba are not.
+- Hobby remotes have only been tested on simulated signals. The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
+- Not recognised: FlySky AFHDS 3, FrSky ACCESS, ExpressLRS FLRC modes (F500, F1000), 900 MHz links, Futaba, Graupner HoTT, DJI DT7.
 
 ## Credits
+
+Hobby remote settings: DIY-Multiprotocol-TX-Module, Deviation, TinyHawkFlyskyRx, ExpressLRS (facts about the signals, no code copied).
 
 FFT: pocketfft (BSD, in `native/`).
 

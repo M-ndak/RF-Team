@@ -2,6 +2,19 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.1.0 (2026-12-24)
+
+### Added
+- Hobby remote controls (`dronedet/rc.py`): FlySky AFHDS and AFHDS 2A, Spektrum DSM2/DSMX, FrSky D8 and D16, ExpressLRS 2.4 GHz (LoRa modes), Hubsan, Syma X and X5C, V2x2, and toys built on the XN297 chip. Transmitter IDs are shown where the protocol has one
+- A finder for signals too narrow for the main burst finder (FrSky)
+- "Hobby remote" on the Decoded IDs tab and in the CSV
+- Parameters `dec_rc`, `rc_alarms` and `rc_max_per_block`
+
+### Measured
+- Simulated signals only: no recording of a real hobby remote has been tested yet. V2x2 and Syma X5C have not been simulated either
+- No false remote in 30,000 simulated Bluetooth, QPSK, tone and sweep bursts, or in the ten real development clips
+- About 10% more processing time
+
 ## v2.0.1 (2026-12-24)
 
 ### Fixed

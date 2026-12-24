@@ -4,7 +4,7 @@ from functools import lru_cache
 import os
 import numpy as np
 from scipy import fft as sfft, ndimage as ndi
-from . import droneid, wifi, ble, native
+from . import droneid, wifi, ble, native, rc
 from .dsp import extract, spectrum_of
 
 HERE = os.path.dirname(__file__)
@@ -288,6 +288,11 @@ def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
         if b["frames"]:
             b["kind"] = "bluetooth"
             return b
+    if p.dec_rc and b["bw"] <= 2.6e6 and b["us"] >= 130 and budget[1] > 0:
+        budget[1] -= 1
+        b["frames"] = rc.decode_burst(s[:int(8e-3 * fs)], fs, b["f"], b["bw"], b["us"], fa)
+        if b["frames"]:
+            return as_remote(b, p)
     if b["bw"] > 3.2e6:
         c = b["f"]
         wide = b["bw"] > 11e6
@@ -308,9 +313,16 @@ def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     return b
 
 
+def as_remote(b, p):
+    """the bit pattern is far too long to match by chance, so one hit counts as full evidence"""
+    b.update(kind="drone_rc" if p.rc_alarms else "rc", ev=p.evidence_cap if p.rc_alarms else 0., rc=b["frames"][0]["rc"], fp=None)
+    return b
+
+
 # ------------------------------------------------------------------ tracker
 LABEL = {"drone_control": "Drone control link", "drone_video": "Drone video link", "drone_wifi": "Drone Wi-Fi link",
          "drone_id": "DJI DroneID broadcast", "drone_weak": "Weak drone video link (below noise)",
+         "drone_rc": "Hobby remote control", "rc": "Hobby remote control (alarm off)",
          "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "hopper?": "Unknown narrowband hopper", "other": "Unclassified"}
 
 
@@ -327,11 +339,11 @@ class Tracker:
             return b["kind"]
         if b["kind"] == "hopper?":
             return f"hopper {round(b['bw'] / 4e5)} {round(np.log(max(b['us'], 1)) / .12)}"
-        return b["kind"] + (" " + b["fp"] if b.get("fp") else "")
+        return b["kind"] + (" " + (b.get("fp") or b.get("rc")) if b.get("fp") or b.get("rc") else "")
 
     def add(self, b, t0, fc, score=True):
         k = self._key(b)
-        c = self.c.setdefault(k, {"kind": b["kind"], "fp": b.get("fp"), "n": 0, "freqs": {}, "t": [], "on": 0., "seq": [], "cv": [], "papr": [], "kurt": [], "flat": [], "fdev": [], "snr": [], "rho": [], "ctrl": [], "us": [], "bw": [], "ev": 0.,
+        c = self.c.setdefault(k, {"kind": b["kind"], "fp": b.get("fp"), "rc": b.get("rc"), "n": 0, "freqs": {}, "t": [], "on": 0., "seq": [], "cv": [], "papr": [], "kurt": [], "flat": [], "fdev": [], "snr": [], "rho": [], "ctrl": [], "us": [], "bw": [], "ev": 0.,
                                   "first": t0 + b["t"], "last": 0., "peak": 0., "alarm": False})
         c["n"] += 1
         c["t"].append(t0 + b["t"])
@@ -355,6 +367,8 @@ class Tracker:
         ven = None
         if f.get("type") == "DJI DroneID":
             key, cls = "DroneID " + (f.get("serial") or f.get("message", "")), "DroneID"
+        elif f.get("type") == "RC remote":
+            key, cls = f"RC {f['rc']} {f['id']}", "Remote control"
         else:
             ven = drone_vendor(f)
             key, cls = (f.get("tx") or "to " + f.get("rx", "?")), "BLE" if f.get("phy", "").startswith("BLE") else "Wi-Fi"
@@ -411,12 +425,14 @@ class Tracker:
 
     def decoded(self):
         """what was read, split into the three kinds of identity"""
-        o = {"droneid": [], "mac": [], "remoteid": [], "other_macs": 0}
+        o = {"droneid": [], "mac": [], "remoteid": [], "rc": [], "other_macs": 0}
         macs = {}
         for k, e in list(self.ids.items()):
             if e["class"] == "DroneID":
                 o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"),
                                      "height": e.get("height_m"), "note": e.get("note") or ("" if e.get("inner_crc_ok") else "position data failed its own check")})
+            elif e["class"] == "Remote control":
+                o["rc"].append({"id": ("ID " + e["id"]) if e.get("id") else e["rc"], "name": e["rc"], "n": e["n"], "note": e.get("note") or (f"sent by the {e['side']}" if e.get("side") else "")})
             elif e["class"] in ("Wi-Fi", "BLE"):
                 m = k.removeprefix("to ")
                 if not e.get("vendor"):
@@ -453,7 +469,7 @@ class Tracker:
             t = np.sort(c["t"])
             g = np.diff(t)
             hops = sum(a != b for a, b in zip(c["seq"], c["seq"][1:]))
-            out.append({"label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else "") + LABEL[c["kind"]], "drone": c["kind"].startswith("drone"), "bursts": c["n"],
+            out.append({"label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else c["rc"] + ": " if c.get("rc") else "") + LABEL[c["kind"]], "drone": c["kind"].startswith("drone"), "bursts": c["n"],
                         "bw": med("bw") / 1e6, "us": med("us"), "us_sd": float(np.std(c["us"])), "snr": med("snr"), "cv": med("cv"), "papr": med("papr"), "kurt": med("kurt"),
                         "flat": med("flat"), "fdev": med("fdev"), "rho": med("rho"), "ctrl": med("ctrl"), "ev": c["ev"] / max(1, c["n"]), "rate": c["n"] / T,
                         "gap": float(np.median(g) * 1e3) if len(g) else None, "duty": min(1., c["on"] / T), "nfreq": len(c["freqs"]),
@@ -478,6 +494,8 @@ class Tracker:
             if drone:
                 verdict = "DRONE" if alarmed and (c["ev"] >= p.alarm_min_score or (kind == "drone_id" and self.has_id)) else "possible"
                 why = f"matches the {FP_LABEL.get(c['fp'], 'DJI')} symbol pattern at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
+                if kind == "drone_rc":
+                    why = f"contains the fixed bit pattern of {c['rc']}. The remote sends this, so the pilot is likely nearby"
                 if kind == "drone_weak":
                     why = f"steady 15 kHz pattern {med('rho'):.1f}x background, below the noise"
             elif kind == "hopper?":
@@ -485,12 +503,14 @@ class Tracker:
             else:
                 verdict = "ruled out"
                 why = {"wifi": "20 MHz wide Wi-Fi shape, no drone fingerprint", "bluetooth": "narrow, constant-envelope bursts",
-                       "other": "no repeating drone-like structure"}[kind]
-            out.append({"key": k, "label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else "") + LABEL[kind], "kind": kind, "strong": drone, "verdict": verdict, "why": why, "bursts": c["n"],
+                       "other": "no repeating drone-like structure", "rc": "hobby remote, but rc_alarms is off"}[kind]
+            out.append({"key": k, "label": (FP_LABEL[c["fp"]] + ": " if c.get("fp") else c["rc"] + ": " if c.get("rc") else "") + LABEL[kind], "kind": kind, "strong": drone, "verdict": verdict, "why": why, "bursts": c["n"],
                         "freqs": sorted(c["freqs"], key=lambda q: -c["freqs"][q])[:8], "nfreq": len(c["freqs"]), "snr": med("snr"), "rho": med("rho"),
                         "ctrl": med("ctrl"), "us": med("us"), "bw": med("bw") / 1e6, "score": round(c["ev"], 1),
                         "per_window": round(c["ev"] / nwin, 1), "first": c["first"], "last": c["last"]})
         for k, e in self.ids.items():
+            if e["class"] == "Remote control":
+                continue                                            # already listed as a signal
             if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE"):
                 strong = e["class"] not in ("Wi-Fi", "BLE")
                 out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}", "kind": "id", "strong": True,

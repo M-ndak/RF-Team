@@ -1,0 +1,107 @@
+"""Test signals for the hobby remotes, written from the transmitter side (dronedet/rc.py is the receiver side)."""
+import numpy as np
+
+
+def gfsk(b, rate, dev, fs=20e6, bt=.5):
+    n = int(round(len(b) * fs / rate))
+    f = (2. * np.asarray(b) - 1)[np.minimum((np.arange(n) * rate / fs).astype(int), len(b) - 1)]
+    s = .1325 / bt * fs / rate
+    k = np.arange(-int(4 * s) - 1, int(4 * s) + 2)
+    g = np.exp(-.5 * (k / s) ** 2)
+    return np.exp(2j * np.pi * np.cumsum(np.convolve(f, g / g.sum(), "same")) * dev / fs)
+
+
+def by(h):
+    return np.unpackbits(np.frombuffer(bytes(h) if not isinstance(h, str) else bytes.fromhex(h), np.uint8))
+
+
+def crc(p, c, poly=0x1021):
+    for v in p:
+        for i in range(8):
+            t = (c >> 15) ^ (v >> (7 - i) & 1)
+            c = (c << 1 & 0xFFFF) ^ (poly if t else 0)
+    return c
+
+
+def flysky2a(rng, tx="1a2b3c4d", first=0x58, fs=20e6):
+    p = bytes([first]) + bytes.fromhex(tx)[::-1] + rng.bytes(33)
+    p += crc(p, 0x1D0F).to_bytes(2, "big")
+    G = [0b0001011, 0b0010110, 0b0100111, 0b1000101]                 # code words of 1, 2, 4 and 8
+    o = []
+    for v in p:
+        for q in (v >> 4, v & 15):
+            w = 0
+            for i in range(4):
+                w ^= G[i] if q >> i & 1 else 0
+            o += [w >> (6 - i) & 1 for i in range(7)]
+    return gfsk(np.r_[by("55555555"), by("5475c52a"), o], 500e3, 186e3, fs)
+
+
+def flysky1(rng, tx="1a2b3c4d", fs=20e6):
+    p = b"\x55" + bytes.fromhex(tx)[::-1] + rng.bytes(16)
+    return gfsk(np.r_[by("55555555"), by("5475c52a"), by(p + crc(p, 0x1D0F).to_bytes(2, "big"))], 500e3, 186e3, fs)
+
+
+def hubsan(rng, fs=20e6):
+    p = bytes([0x20, 0]) + rng.bytes(9) + bytes.fromhex("db042679")
+    return gfsk(np.r_[by("55555555"), by("55201041"), by(p + bytes([-sum(p) & 255]))], 100e3, 186e3, fs)
+
+
+def bayang(rng, fs=20e6):
+    p = bytes([0xA5]) + rng.bytes(13)
+    p += bytes([sum(p) & 255])
+    a = bytes([1, 2, 3, 4, 5]) + bytes(int(f"{v:08b}"[::-1], 2) for v in p)
+    a += (crc(a, 0xFFFF) ^ 0xFFFF).to_bytes(2, "big")
+    s = 0b1110001                                                    # x^7 + x^3 + 1
+    w = []
+    for _ in range(len(a) * 8):
+        w.append(s >> 6)
+        s = (s << 1 & 127) | ((s >> 6) ^ (s >> 2) & 1)
+    return gfsk(np.r_[by("aa"), by("0c710f55")[4:], by(a) ^ np.array(w, np.uint8)], 1e6, 170e3, fs)
+
+
+def symax(rng, fs=20e6):
+    p = rng.bytes(9)
+    x = 0
+    for v in p:
+        x ^= v
+    a = bytes.fromhex("a211223300") + p + bytes([(x + 0x55) & 255])
+    return gfsk(np.r_[by("aa"), by(a), by(crc(a, 0xFFFF).to_bytes(2, "big"))], 250e3, 160e3, fs)
+
+
+def dsmx(rng, fs=20e6):
+    code = np.unpackbits(np.frombuffer(bytes.fromhex("BC5D9A5BEE7F42EB"), np.uint8), bitorder="little")
+    return gfsk(np.r_[np.tile([1, 1, 0, 0], 16), code, rng.integers(0, 2, 64 * 18)], 1e6, 270e3, fs)
+
+
+def d8(rng, fs=20e6):
+    p = bytes([0x11, 0x5A, 0xC3]) + rng.bytes(15)
+    return gfsk(np.r_[by("aaaaaaaa"), by("d391"), by(p + crc(p, 0xFFFF, 0x8005).to_bytes(2, "big"))], 31044., 31.7e3, fs)
+
+
+def d16(rng, fs=20e6):
+    p = bytes([0x1D, 0x5A, 0xC3]) + rng.bytes(25)
+    T = [0x0000, 0x1189, 0x2312, 0x329B, 0x4624, 0x57AD, 0x6536, 0x74BF, 0x8C48, 0x9DC1, 0xAF5A, 0xBED3, 0xCA6C, 0xDBE5, 0xE97E, 0xF8F7]
+    c = 0
+    for v in p[3:]:
+        i = (c >> 8) ^ v
+        c = (c << 8 & 0xFFFF) ^ T[i & 15] ^ 0x1081 * (i >> 4)
+    return gfsk(np.r_[by("aaaaaaaa"), by("d391d391"), by(p + c.to_bytes(2, "big"))], 70020., 57e3, fs)
+
+
+def elrs(rng, sf=6, n_payload=40, inv=False, fs=20e6):
+    """LoRa: 12 rising sweeps, two sync sweeps, 2.25 falling ones, then data"""
+    B, N = 812500., 1 << sf
+    n = int(round(N / B * fs))
+    t = np.arange(n) / fs
+
+    def up(s):
+        f0 = (s / N * B + B * B / N * t) % B - B / 2
+        return np.exp(2j * np.pi * np.cumsum(f0) / fs)
+    o = [up(0)] * 12 + [up(8), up(16)] + [np.conj(up(0))] * 2 + [np.conj(up(0))[:n // 4]] + [up(int(s)) for s in rng.integers(0, N, n_payload)]
+    y = np.concatenate(o)
+    return np.conj(y) if inv else y
+
+
+ALL = {"FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
+       "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6)}

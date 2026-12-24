@@ -29,7 +29,7 @@ EXPECT = {"DJI Air 2S": (_OCU, _WIFI), "DJI Mavic Pro": (_OCU, _WIFI), "DJI Mavi
 
 def expect(drone, dset=""):
     a = EXPECT.get(drone, ("", ""))
-    return {"droneid": a[0], "mac": a[1], "remoteid": _RID if dset == "DroneDetect" else ""}
+    return {"droneid": a[0], "mac": a[1], "remoteid": _RID if dset == "DroneDetect" else "", "rc": "This drone uses its own link, not a hobby remote" if drone in EXPECT else ""}
 
 
 def zip_entries(path):

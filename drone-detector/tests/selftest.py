@@ -61,6 +61,31 @@ if __name__ == "__main__":
         got = []
         engine.run(Quiet([2437e6], 20e6, .05), Params(), on_block=lambda i: got.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(got) >= 3)
         check(f"Live: a single beacon from {name.decode()} " + ("raises an alarm" if want else "does not"), any(got) == want)
+    import rcsynth
+    class Remote(live.LiveSource):                       # a hobby remote hopping over the band, seen through the Pluto's snapshots
+        def open(s):
+            s.k, s.r = 0, np.random.default_rng(7)
+
+        def close(s):
+            pass
+
+        def grab(s, fc, n):
+            x = S.noise(n, 1., s.k).astype(np.complex64)
+            for i in range(int(n / s.fs / per)):
+                q = fn(s.r)
+                f, a = 2400.4e6 + 1e6 * s.r.integers(8, 74) - fc, int((i * per + 2e-4) * s.fs)
+                if abs(f) < 8.8e6 and a + len(q) < n:
+                    x[a:a + len(q)] += 10 ** .8 * np.sqrt(2 * bw / s.fs) * q * np.exp(2j * np.pi * f / s.fs * np.arange(len(q)))
+            s.k += 1
+            return x.astype(np.complex64)
+    for name, (fn, ms, bw) in rcsynth.ALL.items():
+        got, per, ids = [], ms / 1e3, set()
+
+        def see(i):
+            got.extend(w["alarm"] for w in i["windows"])
+            ids.update(q["name"] for q in i["tracker"].decoded()["rc"])
+        engine.run(Remote([2429.5e6, 2444.5e6], 20e6, .05), Params(), on_block=see, should_stop=lambda: len(got) >= 6)
+        check(f"Live: {name} remote is recognised", any(got) and ids == {name})
     class Leaves(live.LiveSource):                       # a drone that flies away after 2 s of received signal
         def open(s):
             s.k = 0
