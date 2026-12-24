@@ -11,13 +11,16 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ProcessPoolExecutor
+# every worker process would otherwise reserve memory for one maths thread per CPU core, which can fill the Windows paging file
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
 import numpy as np
 from dronedet import __version__, engine, evaluate, iqio, live, native
 from dronedet.params import Params, SPEC, PRESETS
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(ROOT, "settings.json")
-CORES = max(1, min(8, (os.cpu_count() or 2) - 1))
+CORES = max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
 def clean(o):
@@ -37,6 +40,11 @@ class Player:
         self.lock, self.gen, self.th, self.pool = threading.Lock(), 0, None, None
         self.tr = None
         self.reset()
+
+    def drop_pool(self):
+        if self.pool:
+            self.pool[0].shutdown(wait=False, cancel_futures=True)
+            self.pool = None
 
     def reset(self):
         self.st = {"state": "idle", "blocks": [], "windows": [], "candidates": [], "ids": {}, "features": [], "info": {}, "speed": 0, "pos": 0}
@@ -186,6 +194,7 @@ class Evaluator:
         pool, n = PLAYER.cores(q.get("cores"))
 
         def one(sid):
+            nonlocal pool, n
             r = {"id": sid, "name": os.path.basename(sid.replace("\\", "/")), **iqio.label(sid), "windows": [], "alarm": False, "seconds": 0., "peak": 0, "dec": None}
             self.now = r["name"]
             self.res.append(r)
@@ -199,7 +208,16 @@ class Evaluator:
                     r["seconds"], self.sec = i["t1"], base + i["t1"]
                     r["dec"] = i["tracker"].decoded()
                     r["alarm"], r["peak"] = any(w[5] for w in r["windows"]), max([w[0] for w in r["windows"]] + [0])
-                engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
+                try:
+                    engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
+                except Exception:
+                    if pool is None or self.halt:
+                        raise
+                    traceback.print_exc()                  # usually out of memory: finish this and the rest in one process
+                    PLAYER.drop_pool()
+                    pool, n, self.sec = None, 1, base
+                    r.update(windows=[], alarm=False, seconds=0., peak=0, dec=None)
+                    engine.run(s, self.p, 0, stop, block, False, lambda: self.halt, pool, n)
             except Exception as x:
                 traceback.print_exc()
                 r["error"] = f"{type(x).__name__}: {x}"
@@ -234,7 +252,7 @@ class Evaluator:
                            "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 
-RULES = 5
+RULES = 6
 PLAYER, EVAL = Player(), Evaluator()
 
 

@@ -94,9 +94,9 @@ def dsss1(psdu):
     return np.kron(np.array(o, float), np.repeat(wifi.BARK, 2)).astype(complex)
 
 
-def ble_adv(ad, addr="c0ffee112233", ch=38):
+def ble_adv(ad, addr="c0ffee112233", ch=38, random=True):
     """BLE 1M GFSK at 8 MS/s"""
-    p = bytes([0x42, 6 + len(ad)]) + bytes.fromhex(addr)[::-1] + ad
+    p = bytes([0x42 if random else 0x02, 6 + len(ad)]) + bytes.fromhex(addr)[::-1] + ad
     b = np.unpackbits(np.frombuffer(p, np.uint8), bitorder="little")
     b = np.r_[b, ble._crc(b)].astype(np.uint8)
     b = b ^ ble._white(ch, len(b))

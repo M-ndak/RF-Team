@@ -68,7 +68,7 @@ If you tune parameters on the reserved set, it stops being a fair test.
 4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
 5. **DroneID search**: a matched filter on DJI's known DroneID channels.
 6. **Hobby remotes**: each narrow burst is checked for the fixed bit patterns of FlySky, Spektrum, FrSky, ExpressLRS, Futaba, Hubsan and common toy drones.
-7. **Alarm rule**: in the default Never miss setting, two matches of the same pattern within two passes over the channels are enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
+7. **Alarm rule**: in the default Never miss setting, two matches of the same pattern within two passes over the channels are enough. A Wi-Fi frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count. A Bluetooth advertisement from a maker's address is listed but raises no alarm unless `ble_mac_alarms` is on.
 
 | Setting | Use it for |
 |---|---|

@@ -185,7 +185,12 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
             if pool and workers > 1:
                 mem = shared_memory.SharedMemory(create=True, size=x.nbytes)
                 np.ndarray(x.shape, np.complex64, mem.buf)[:] = x
-                fut = pool.submit(_remote, mem.name, len(x), *a)
+                try:
+                    fut = pool.submit(_remote, mem.name, len(x), *a)
+                except Exception:
+                    mem.close()
+                    mem.unlink()
+                    raise
             else:
                 fut = _Now(detect_block(x, *a, threads))
             jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc, x if live else None))

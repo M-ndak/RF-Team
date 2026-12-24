@@ -2,6 +2,20 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.4.1 (2026-12-24)
+
+### Changed
+- A Bluetooth advertisement from a drone maker's address no longer raises the alarm by itself. It is still listed, with its address. In one live log, 31 of 77 alarms had no radio-link evidence and listed such a device. `ble_mac_alarms` brings the old behaviour back. Remote ID over Bluetooth is unchanged
+- Drone-maker entries show their MAC address
+- At most 4 worker processes by default, each with one maths thread
+
+### Fixed
+- Accuracy test: with too little memory every file failed ("paging file is too small"). It now carries on in one process
+
+### Not tested yet
+- The memory fix on the Windows laptop that showed the error
+- The Bluetooth change on DroneDetect and NIST
+
 ## v2.4.0 (2026-12-24)
 
 Newer drones and remotes. New rules were added beside the old ones; no old threshold changed.

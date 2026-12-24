@@ -19,8 +19,8 @@ def check(n, ok):
 
 
 class Mem:
-    def __init__(s, x, fs):
-        s.x, s.fs, s.fc, s.half, s.n, s.duration = x, fs, 2437e6, fs / 2, len(x), len(x) / fs
+    def __init__(s, x, fs, fc=2437e6):
+        s.x, s.fs, s.fc, s.half, s.n, s.duration = x, fs, fc, fs / 2, len(x), len(x) / fs
 
     def blocks(s, n, a, b):
         for i in range(a, min(b, s.n), n):
@@ -59,6 +59,30 @@ if __name__ == "__main__":
             x = mk(x, t, rng.uniform(-10e6, 10e6))
         r = engine.run(Mem(x, fs), Params({"dec_rc": 0}))
         check(n, r["alarm"] == want)
+    x = S.noise(int(1.0 * fs), .1, 12)                    # something from DJI advertising over Bluetooth, no Remote ID
+    for t in np.arange(.01, .99, .1):
+        x = S.place(x, S.ble_adv(bytes([2, 1, 6]), addr="e47a2c112233", random=False), 8e6, fs, t, -11e6)
+    for on in (False, True):
+        r = engine.run(Mem(x, fs, 2437e6), Params({"ble_mac_alarms": on}))
+        seen = any("e4:7a:2c:11:22:33" in c["label"] for c in r["candidates"])
+        check("DJI Bluetooth advertisement " + ("alarms when switched on" if on else "is listed but raises no alarm"), seen and r["alarm"] == on)
+    import app
+    class Broken:                                        # worker processes that run out of memory
+        def submit(s, *a):
+            raise OSError(1455, "The paging file is too small")
+
+        def shutdown(s, **k):
+            pass
+    import tempfile, time
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, "drone_20MSps_2437MHz.cf32")
+        S.noise(2_000_000, .1).astype(np.complex64).tofile(f)
+        app.PLAYER.cores, app.ROOT = lambda n: (Broken(), 2), d
+        e = app.Evaluator()
+        e.start({"ids": [f]})
+        while e.state == "running":
+            time.sleep(.1)
+        check("Accuracy test carries on in one process when the workers fail", e.state == "done" and not e.res[0].get("error") and bool(e.res[0]["windows"]))
     class Quiet(live.LiveSource):                        # a Wi-Fi drone that only announces its name, once per snapshot
         def open(s):
             s.k = 0

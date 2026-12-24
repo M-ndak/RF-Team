@@ -440,7 +440,8 @@ class Tracker:
         if idhit:
             self.last_id = t1
         idhit = idhit or t1 - self.last_id <= p.id_hold_ms / 1e3 + 1e-6
-        self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"] if f.get("type") != "DJI DroneID"))
+        self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"]
+                            if f.get("type") != "DJI DroneID" and (p.ble_mac_alarms or not str(f.get("phy", "")).startswith("BLE"))))
         rec = self.mac[-p.confirm_n:]
         machit = sum(rec) >= p.mac_min_frames and sum(v > 0 for v in rec) >= self.m
         hop = 0
@@ -551,9 +552,10 @@ class Tracker:
                 continue                                            # already listed as a signal
             if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE"):
                 strong = e["class"] not in ("Wi-Fi", "BLE")
-                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}", "kind": "id", "strong": True,
-                            "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
+                quiet = e["class"] == "BLE" and not p.ble_mac_alarms
+                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}" + ("" if strong else f" {k.removeprefix('to ')}"), "kind": "id", "strong": True,
+                            "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and not quiet and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
                             "rho": 0, "ctrl": 0, "us": 0, "bw": 0, "score": 0, "per_window": 0, "first": e["first"], "last": e["last"],
-                            "why": "decoded identity with valid checksum" if strong else "MAC address or network name belongs to a drone maker" + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
+                            "why": "decoded identity with valid checksum" if strong else ("Bluetooth address belongs to a drone maker; it may be a camera or other accessory, so it does not raise the alarm" if quiet else "MAC address or network name belongs to a drone maker") + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
         o = {"DRONE": 0, "possible": 1, "ruled out": 2}
         return sorted(out, key=lambda q: (o[q["verdict"]], -q["score"], -q["bursts"]))
