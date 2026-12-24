@@ -1,5 +1,6 @@
 """Test signals for the hobby remotes, written from the transmitter side (dronedet/rc.py is the receiver side)."""
 import numpy as np
+from dronedet.rc import MEASURED
 
 
 def gfsk(b, rate, dev, fs=20e6, bt=.5):
@@ -103,5 +104,23 @@ def elrs(rng, sf=6, n_payload=40, inv=False, fs=20e6):
     return np.conj(y) if inv else y
 
 
-ALL = {"FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
+def _measured(rng, name, header, rate, dev, total, lead, fs):
+    """the measured header followed by random data (only shows that the pipeline finds it, not that the header is right)"""
+    h = np.array([int(c) for c in header], np.uint8)
+    return gfsk(np.r_[lead, h, rng.integers(0, 2, total - len(lead) - len(h))], rate, dev, fs)
+
+
+def futaba(rng, fs=20e6):
+    return _measured(rng, "Futaba", MEASURED[0][2], 1.5e6, 500e3, 2130, np.ones(23, np.uint8), fs)
+
+
+def el18(rng, fs=20e6):
+    return _measured(rng, "EL18", MEASURED[1][2], 1.3e6, 375e3, 580, np.tile([1, 0], 16).astype(np.uint8), fs)
+
+
+def x20r(rng, fs=20e6):
+    return _measured(rng, "X20R", MEASURED[2][2], 125e3, 75e3, 356, np.r_[1, 1, 1, 1, np.tile([0, 1], 12)].astype(np.uint8), fs)
+
+
+ALL = {"Futaba": (futaba, 3., 1.5e6), "FlySky AFHDS 3 (EL18)": (el18, 3., 1.4e6), "FrSky (X20R)": (x20r, 9., .5e6), "FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
        "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6), "ExpressLRS 50 Hz": (lambda r: elrs(r, 8, 30), 20., .8e6)}

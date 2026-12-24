@@ -56,7 +56,7 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     if p.dec_rc:
         def cut(t, d):
             return x[max(0, int((t - 6e-4) * fs)):int((t + d + 6e-4) * fs)]
-        extra = [(t, d, f, 2e5, rc.frsky(cut(t, d), fs, f)) for t, d, f in rc.narrow_bursts(x, fs, half) if not outside(t, d)]
+        extra = [(t, d, f, 2e5, rc.frsky(cut(t, d), fs, f) or rc.measured(cut(t, d), fs, f, d * 1e6)) for t, d, f in rc.narrow_bursts(x, fs, half) if not outside(t, d)]
         extra += [(t, d, f, 8e5, rc.read_lora(cut(t, min(d, 9e-3)), fs, f, fc + f)) for t, d, f in rc.chains([b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?")])]
         for t, d, f, bw, r in extra:
             if r:

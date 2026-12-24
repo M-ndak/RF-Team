@@ -40,6 +40,7 @@ def _fold(p, e, T, w):
 
 # name, label, subcarrier spacing, prefix ratio, natural rate (1024 or 64 carriers), narrowest and widest burst
 FPS = [("ocusync", "DJI OcuSync", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
+       ("ocusync4", "DJI OcuSync 4", 30e3, 72 / 1024, 30.72e6, 1.2e6, 22e6),
        ("lightbridge", "DJI Lightbridge", 10937.5, 1 / 8, 11.2e6, 0.8e6, 12e6),
        ("wifi5", "5 MHz Wi-Fi", 78125., 1 / 4, 5e6, 3.0e6, 5.6e6),
        ("wifi10", "10 MHz Wi-Fi", 156250., 1 / 4, 10e6, 7.0e6, 9.8e6),
@@ -50,11 +51,34 @@ FP_LABEL = {f[0]: f[1] for f in FPS} | {"custom": "Custom pattern"}
 
 
 def fingerprints(p, bw=None):
-    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "ocusync2": p.fp_ocusync, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and (bw is None or f[5] <= bw <= f[6])]
+    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "ocusync2": p.fp_ocusync, "ocusync4": p.fp_ocusync4, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and (bw is None or f[5] <= bw <= f[6])]
     if p.custom_scs_khz > 0:
         k = p.custom_scs_khz * 1e3
         l.append(("custom", "Custom pattern", k, p.custom_cp_ratio, k * 1024 if k < 40e3 else k * 64, 0, 1e9))
     return l
+
+
+def o4_prefix(x, fs, f, bw, t, dur):
+    """True if a 30 kHz match really is a cyclic prefix. A prefix matches at one place in each symbol; frequency sweeps
+    (LoRa) match almost everywhere. Typical match / best match is under 0.3 on real OcuSync 4 bursts and over 0.8 on sweeps."""
+    r = rate_for(bw, 30.72e6)
+    g = int(40e-6 * fs)
+    s = x[max(0, int(t * fs) - g):int((t + dur) * fs) + g][:int(8e-3 * fs)]
+    y = extract(s, fs, f, min(bw * 1.12 + 60e3, r * .98), r).astype(np.complex128)
+    L = int(round(r / 30e3))
+    cp = max(3, int(round(L * 72 / 1024)))
+    w, T = max(3, int(round(cp * .9))), L + cp
+    if len(y) < T + w + 4:
+        return False
+    P = np.abs(y) ** 2
+    c, ce = np.r_[0, np.cumsum(y[L:] * np.conj(y[:-L]))], np.r_[0, np.cumsum((P[L:] + P[:-L]) / 2)]
+    a, b = c[w:] - c[:-w], ce[w:] - ce[:-w]
+    n = -(-len(a) // T) * T
+    A, B = np.zeros(n, complex), np.zeros(n)
+    A[:len(a)], B[:len(b)] = a, b
+    A, B = A.reshape(-1, T).sum(0), B.reshape(-1, T).sum(0)
+    q = np.abs(A) / (B + 1e-3 * B.sum() / T + 1e-12)
+    return bool(np.median(q) < .5 * q.max())
 
 
 def cp_test(y, fs, bw, scs=15e3, ratio=72 / 1024):
@@ -268,6 +292,8 @@ def analyse(x, fs, fc, b, p, budget):
 
 def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     """name the burst and decode what it carries"""
+    if b.get("fp") == "ocusync4" and not o4_prefix(x, fs, b["f"], b["bw"], b["t"], b["dur"]):
+        b["fp"] = None
     if b.get("fp"):
         b["kind"] = "drone_wifi" if b["fp"].startswith("wifi") else "drone_control" if b["bw"] < 3e6 else "drone_video"
         if b["fp"] == "ocusync" and p.dec_droneid and 5e6 < b["bw"] < 13e6 and 450 < b["us"] < 800:

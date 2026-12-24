@@ -234,7 +234,7 @@ class Evaluator:
                            "alarm": x["alarm"] if p == self.p else any(evaluate.rule(x["windows"], p, p.alarm_min_score)[0]), "windows": len(x["windows"])} for x in r]}
 
 
-RULES = 4
+RULES = 5
 PLAYER, EVAL = Player(), Evaluator()
 
 

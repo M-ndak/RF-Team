@@ -47,6 +47,18 @@ if __name__ == "__main__":
             b = mk()
             x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 1.92e6 if want is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
         check(n, engine.run(Mem(x, fs), Params())["alarm"] == (want is None or want))
+    def o4(x, t, f):                                     # 30 kHz OFDM: the 15 kHz burst played twice as fast
+        return S.place(x, S.lte_burst(150, 14, rng), 30.72e6, fs, t, f, .5)
+
+    def chirp(x, t, f):                                  # 1 MHz wide frequency sweeps, like a LoRa telemetry radio
+        k = np.arange(int(1.3e-3 * 8e6)) % int(.63e-3 * 8e6) / 8e6
+        return S.place(x, np.exp(2j * np.pi * np.cumsum(-.5e6 + 1e6 / .63e-3 * k) / 8e6), 8e6, fs, t, f, .7)
+    for n, mk, want in (("DJI O4 style 30 kHz link raises an alarm", o4, True), ("1 MHz frequency sweeps are not taken for DJI O4", chirp, False)):
+        x = S.noise(int(1.0 * fs), .3, 11)
+        for t in np.arange(.002, .99, .012):
+            x = mk(x, t, rng.uniform(-10e6, 10e6))
+        r = engine.run(Mem(x, fs), Params({"dec_rc": 0}))
+        check(n, r["alarm"] == want)
     class Quiet(live.LiveSource):                        # a Wi-Fi drone that only announces its name, once per snapshot
         def open(s):
             s.k = 0

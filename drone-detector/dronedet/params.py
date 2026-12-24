@@ -19,6 +19,7 @@ SPEC = [
  ("cp_min_rho", 0.4, 0.1, 0.99, 0.01, "Drone fingerprint", "Minimum symbol-pattern match (0-1). Drone bursts measured 0.9 to 0.99, Bluetooth 0.2, Wi-Fi 0.05."),
  ("cp_margin", 0.12, 0, 0.8, 0.01, "Drone fingerprint", "How far the match must beat the same test at deliberately wrong timings."),
  ("fp_ocusync", True, 0, 1, 1, "Drone fingerprint", "DJI OcuSync (Air 2S, Mini 2, Mavic series): 15 kHz spacing."),
+ ("fp_ocusync4", True, 0, 1, 1, "Drone fingerprint", "DJI OcuSync 4 (Mini 4 Pro): 30 kHz spacing."),
  ("fp_lightbridge", True, 0, 1, 1, "Drone fingerprint", "DJI Lightbridge (Inspire 2): 10.94 kHz spacing."),
  ("fp_narrow_wifi", True, 0, 1, 1, "Drone fingerprint", "Wi-Fi squeezed into 5 or 10 MHz (Mavic Mini). Ordinary routers don't do this."),
  ("custom_scs_khz", 0.0, 0, 400, 0.001, "Drone fingerprint", "Extra subcarrier spacing to look for, from find_fingerprint.py. 0 = off."),

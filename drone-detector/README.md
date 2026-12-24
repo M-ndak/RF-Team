@@ -67,7 +67,7 @@ If you tune parameters on the reserved set, it stops being a fair test.
 3. **Channel scan**: the same test slid along every channel, whether or not a burst is visible. The main protection against misses.
 4. **Weak-signal scan**: the same test averaged over 20 ms, for steady OcuSync video below the noise.
 5. **DroneID search**: a matched filter on DJI's known DroneID channels.
-6. **Hobby remotes**: each narrow burst is checked for the fixed bit patterns of FlySky, Spektrum, FrSky, ExpressLRS, Hubsan and common toy drones.
+6. **Hobby remotes**: each narrow burst is checked for the fixed bit patterns of FlySky, Spektrum, FrSky, ExpressLRS, Futaba, Hubsan and common toy drones.
 7. **Alarm rule**: in the default Never miss setting, two matches of the same pattern within two passes over the channels are enough. A frame from a drone maker's MAC address or network name and a decoded DroneID or Remote ID also count.
 
 | Setting | Use it for |
@@ -79,6 +79,7 @@ If you tune parameters on the reserved set, it stops being a fair test.
 | Fingerprint | Spacing | Prefix | Seen on |
 |---|---|---|---|
 | DJI OcuSync | 15 kHz | 0.0703 | Air 2S, Mini 2, Mavic Pro, Mavic 2 Pro video |
+| DJI OcuSync 4 | 30 kHz | 0.0703 | Mini 4 Pro |
 | DJI OcuSync 2 control | one 69.27 us symbol repeated after 346.35 us | | Mavic 2 Pro |
 | DJI Lightbridge | 10.9375 kHz | 1/8 | Inspire 2 |
 | 5 MHz Wi-Fi | 78.125 kHz | 1/4 | Mavic Mini |
@@ -109,10 +110,12 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 - Zero false alarms in a short test does not mean zero forever. The Accuracy tab shows the highest rate the data still allows.
 - DroneID serials and pilot positions are personal data. Monitor only drones you have permission to.
 
-- Newer DJI drones with O4 (Mini 4 Pro, Air 3, Mavic 3 Pro and later) have not been tested, and may use patterns the detector doesn't know.
-- DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with: FlySky, Spektrum, FrSky and ExpressLRS are recognised, DJI DT7/DR16 and Futaba are not.
-- Hobby remotes have only been tested on simulated signals. The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
-- Not recognised: FlySky AFHDS 3, FrSky ACCESS, ExpressLRS FLRC modes (F500, F1000), 900 MHz links, Futaba, Graupner HoTT, DJI DT7.
+- DJI O4 has only been measured on a Mini 4 Pro. Air 3, Mavic 3 Pro and later O4 drones have not been tested.
+- 30 kHz spacing is also used by 4G/5G in some bands. The nearest 5G band starts at 2496 MHz, above what the app tunes to, but test near a mast.
+- Frequency sweeps (LoRa-like), random FSK and Wi-Fi 6 in generated signals can be taken for OcuSync, Lightbridge or 5 MHz DJI Wi-Fi bursts. This was already so before v2.4.0.
+- DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with: FlySky, Spektrum, FrSky, ExpressLRS and some Futaba radios are recognised, DJI DT7/DR16 is not.
+- Futaba (T14SG, T16IZ, T18SZ), FlySky AFHDS 3 (EL18) and FrSky X20R are recognised by a header measured from RFUAV recordings, with no checksum and no transmitter ID. EL18 and X20R come from one radio each, so another radio of the same type may be missed. FlySky AFHDS 2A and FrSky D16 also match RFUAV recordings; the other remote protocols have only been tested on simulated signals. The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
+- Not recognised: Futaba T10J, ExpressLRS FLRC modes (F500, F1000), 900 MHz links, Graupner HoTT, DJI DT7.
 
 ## Several drones at once
 

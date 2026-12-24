@@ -273,6 +273,30 @@ def frsky(x, fs, f):
     return None
 
 
+# ------------------------------------------------------------------ fixed headers measured from recordings (RFUAV), not from
+# transmitter source code. Only the header is matched: no checksum is known and no transmitter ID can be read.
+# (name, chips or symbols per second, header, burst length range in us, wrong symbols allowed)
+MEASURED = [
+    # 96 chips, the same on a T14SG, T16IZ and T18SZ, so it belongs to the protocol
+    ("Futaba", 1.5e6, "010010111100010010000111011011110001001000011101101111000100100001110110111100010010000111011011", (1100, 1900), 6),
+    # one radio each: part of the header may be that radio's own ID
+    ("FlySky AFHDS 3 (EL18)", 1.3e6, "10101010101010010000111110111000101010101010101010101010", (300, 700), 2),
+    ("FrSky (X20R)", 125e3, "01010101011010011100100011101001110010001001000010011111", (2300, 3600), 2),
+]
+
+
+def measured(x, fs, f, us):
+    """looks for a measured header in one burst"""
+    for name, rate, h, (lo, hi), errs in MEASURED:
+        if not lo <= us <= hi:
+            continue
+        y = extract(x, fs, f, min(max(rate * 1.4, .4e6), 2.4e6), rate * 4)
+        pat = np.array([int(c) for c in h], np.uint8)
+        if find(demod(y, 4, 3), 4, pat, .8, errs, both=True):
+            return {"rc": name, "id": "", "check": False}
+    return None
+
+
 # ------------------------------------------------------------------ entry points
 def decode_burst(x, fs, f, bw, us, fabs):
     """one burst cut out of the recording. Returns a list with at most one frame."""
@@ -291,6 +315,8 @@ def decode_burst(x, fs, f, bw, us, fabs):
         r = xn297(d16, 16) or nrf24(d16, 16, False)
         if r is None and us > 1200:
             r = hubsan(demod(y, 40), 40)
+    if r is None:
+        r = measured(x, fs, f, us)
     if r is None and .5e6 < bw < 1.4e6 and us > 350:
         r = read_lora(x, fs, f, fabs)
     return [{"type": "RC remote", "frame": r["rc"], **r}] if r else []

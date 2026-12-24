@@ -2,6 +2,35 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v2.4.0 (2026-12-24)
+
+Newer drones and remotes. New rules were added beside the old ones; no old threshold changed.
+
+### Added
+- DJI OcuSync 4 (30 kHz spacing), with a check that the match is a real cyclic prefix and not a frequency sweep
+- Futaba (T14SG, T16IZ, T18SZ), FlySky AFHDS 3 (EL18) and FrSky X20R, by headers measured from recordings
+
+### Snapshots with a detection, of 24 (RFUAV development files)
+
+| Recording | v2.3.1 | v2.4.0 |
+|---|---|---|
+| DJI Mini 4 Pro | 1 | 24 |
+| FlySky EL18 | 0 | 24 |
+| Futaba T14SG | 9 | 23 |
+| Futaba T16IZ | 0 | 23 |
+| Futaba T18SZ | 0 | 22 |
+| FrSky X20R | 0 | 9 |
+| Futaba T10J | 0 | 0 |
+
+Mini 3, FrSky X14, FlySky FS-i6X and NV14, and Jumper T14 are unchanged.
+
+### Read before trusting this
+- The new rules were built from these same recordings, so the numbers above are optimistic. Reserved files were not opened
+- EL18 and X20R come from one radio each
+- DroneDetect and NIST were not available: run `tools/regress.py` on the computer that has them
+- Not tried live on the Pluto
+- Without the compiled core, the Mavic 2 self test fails, in v2.3.1 too
+
 ## v2.3.1 (2026-12-24)
 
 No detection rule or threshold changed.
