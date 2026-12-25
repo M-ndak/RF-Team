@@ -118,9 +118,51 @@ def el18(rng, fs=20e6):
     return _measured(rng, "EL18", MEASURED[1][2], 1.3e6, 375e3, 580, np.tile([1, 0], 16).astype(np.uint8), fs)
 
 
+def _cc(p, rate, dev, fs):
+    return gfsk(np.r_[by("aaaaaaaa"), by("d391d391"), by(p)], rate, dev, fs, 1.)
+
+
+def access(rng, fs=20e6):
+    p = bytes([33, 0x5A, 0xC3, 0x01]) + rng.bytes(30)
+    return _cc(p + crc(p, 0xFFFF, 0x8005).to_bytes(2, "big"), 125e3, 69.8e3, fs)
+
+
+def sfhss(rng, fs=20e6):
+    p = bytes([0x81, 0x5A, 0xC3]) + rng.bytes(10)
+    return _cc(p + crc(p, 0xFFFF, 0x8005).to_bytes(2, "big"), 128143., 38.1e3, fs)
+
+
+def _cc1(p, rate, dev, fs):
+    return gfsk(np.r_[by("aaaaaaaa"), by("d391"), by(p)], rate, dev, fs, 1.)
+
+
+def tfhss_air(rng, fs=20e6, n=None, tx=b"\x12\x34\x56\x78"):
+    from dronedet.rc import crc_low
+    n = n or 15
+    p = rng.bytes(15)
+    m = [tx[0], tx[1], tx[2], tx[3], 0, n]
+    k = bytes([p[0]] + [p[i] ^ m[(i - 1) % 6] for i in range(1, 15)])
+    return _cc1(k + crc_low(p).to_bytes(2, "little"), 128143., 38.1e3, fs)
+
+
+def tfhss_car(rng, fs=20e6):
+    return _cc1(rng.bytes(14), 384e3, 96e3, fs)
+
+
+def hott(rng, fs=20e6):
+    return _cc(rng.bytes(104), 249939., 62.5e3, fs)                 # the payload is error-coded; only the header is read
+
+
+def devo(rng, fs=20e6):
+    code = np.unpackbits(np.frombuffer(bytes.fromhex("66CD7C50DD267C50"), np.uint8), bitorder="little")
+    return gfsk(np.r_[np.tile([1, 1, 0, 0], 16), code, rng.integers(0, 2, 64 * 18)], 1e6, 270e3, fs)
+
+
 def x20r(rng, fs=20e6):
     return _measured(rng, "X20R", MEASURED[2][2], 125e3, 75e3, 356, np.r_[1, 1, 1, 1, np.tile([0, 1], 12)].astype(np.uint8), fs)
 
 
-ALL = {"Futaba": (futaba, 3., 1.5e6), "FlySky AFHDS 3 (EL18)": (el18, 3., 1.4e6), "FrSky (X20R)": (x20r, 9., .5e6), "FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
+NEW = {"FrSky ACCESS": (access, 7., .3e6), "Futaba S-FHSS": (sfhss, 6.8, .2e6), "Futaba T-FHSS Air": (tfhss_air, 15., .2e6), "Futaba T-FHSS (surface)": (tfhss_car, 3., .6e6),
+       "Graupner HoTT": (hott, 10., .4e6), "Walkera DEVO family": (devo, 2.4, 1.4e6)}
+ALL = {**NEW, "Futaba": (futaba, 3., 1.5e6), "FlySky AFHDS 3 (EL18)": (el18, 3., 1.4e6), "FrSky ACCESS (header only)": (x20r, 9., .5e6), "FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
        "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6), "ExpressLRS 50 Hz": (lambda r: elrs(r, 8, 30), 20., .8e6)}

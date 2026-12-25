@@ -6,6 +6,7 @@ payload; they can be detected here but not read.
 """
 import re
 import struct
+from datetime import datetime, timezone
 import numpy as np
 from functools import lru_cache
 from .dsp import extract, spectrum_of
@@ -21,7 +22,7 @@ DEVICE_TYPES = {1: "Inspire 1", 4: "Phantom 3 Std", 11: "Phantom 4", 16: "Mavic 
     27: "Phantom 4 Adv", 28: "M210", 30: "M210 RTK", 35: "Phantom 4 RTK", 36: "Phantom 4 Pro V2",
     41: "Mavic 2", 44: "M200 V2", 51: "Mavic 2 Enterprise", 53: "Mavic Mini", 58: "Mavic Air 2",
     59: "P4 Multispectral", 60: "M300 RTK", 61: "DJI FPV", 63: "Mini 2", 66: "Air 2S", 67: "M30",
-    68: "Mavic 3", 69: "Mavic 2 Enterprise Advanced", 70: "Mini SE"}
+    68: "Mavic 3", 69: "Mavic 2 Enterprise Advanced", 70: "Mini SE", 87: "Mini 3"}
 
 
 @lru_cache(None)
@@ -170,20 +171,69 @@ def _crc16(b):                      # reflected 0x1021, init 0x3692
     return c
 
 
+STATE = ((0x01, "serial valid"), (0x04, "home point set"), (0x10, "motors on"), (0x20, "in the air"), (0x40, "GPS valid"), (0x80, "altitude valid"),
+         (0x100, "height valid"), (0x200, "horizontal speed valid"), (0x400, "vertical speed valid"))
+
+
+def motion(vn, ve, vu, yaw):
+    """speeds in cm/s and yaw in 1/100 degree -> m/s, course over ground and heading in degrees from north"""
+    g = float(np.hypot(vn, ve)) / 100
+    return {"v_north": vn / 100, "v_east": ve / 100, "v_up": vu / 100, "speed_ms": round(g, 2),
+            "course": round(float(np.degrees(np.arctan2(ve, vn))) % 360, 1) if g >= 0.3 else None,      # no direction of travel while hovering
+            "heading": round(yaw / 100 % 360, 1)}
+
+
+def place(lat, lon, names):
+    """degrees from DJI's radians * 1e7. Both zero means the drone doesn't know (no GPS fix)"""
+    if lat == 0 and lon == 0:
+        return {}
+    a, o = round(lat / 174533.0, 6), round(lon / 174533.0, 6)
+    return dict(zip(names, (a, o))) if abs(a) <= 90 and abs(o) <= 180 else {}
+
+
+def text(b):
+    return re.sub(r"[^\x20-\x7e]", "", b.split(b"\0")[0].decode("latin1"))
+
+
+def telemetry(version, d):
+    """the fields after the version byte. Shared by the OcuSync broadcast and DJI's Wi-Fi beacon element"""
+    out = {}
+    if version == 1 and len(d) >= 54:                    # older Wi-Fi drones: pitch and roll, but no pilot position
+        v = struct.unpack("<HH16siihhhhhhhhii", d[:52])
+        lat, lon, alt, hgt, vel, yaw = v[4], v[3], v[5], v[6], v[7:10], v[12]
+        out.update(place(v[14], v[13], ("home_lat", "home_lon")), pitch=v[10] / 100, roll=v[11] / 100)
+        kind = d[52]
+    elif len(d) >= 65:
+        v = struct.unpack("<HH16siihhhhhhQiiiiB", d[:65])
+        lat, lon, alt, hgt, vel, yaw = v[4], v[3], v[5], v[6], v[7:10], v[10]
+        out.update(place(v[12], v[13], ("pilot_lat", "pilot_lon")), **place(v[15], v[14], ("home_lat", "home_lon")))
+        if 1.4e12 < v[11] < 4e12:
+            out["gps_time"] = datetime.fromtimestamp(v[11] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        kind = v[16]
+    else:
+        return None
+    out.update(place(lat, lon, ("lat", "lon")), **motion(*vel, yaw))
+    out.update(sequence=v[0], serial=text(v[2]), model=DEVICE_TYPES.get(kind, f"type {kind}"), altitude_m=round(alt / 3.281, 1), height_m=round(hgt / 3.281, 1),
+               state=", ".join(n for b, n in STATE if v[1] & b), version=version)
+    if "lat" not in out:
+        out["note"] = "the drone has no GPS position yet"
+    return out
+
+
 def parse(by):
-    p = by[:91]
-    v = struct.unpack("<BBBHH16siihhhhhhQiiiiBB20sH", p)
-    if p[1] != 0x10:                 # not a telemetry frame (e.g. 0x11 user/flight-purpose info)
-        return {"type": "DJI DroneID", "crc_ok": True, "inner_crc_ok": False, "message": f"0x{p[1]:02x}",
-                "note": "valid DroneID frame that carries no telemetry"}
-    deg = lambda x: round(x / 174533.0, 6)
-    ok = _crc16(p[:89]) == v[-1]
-    txt = lambda b: re.sub(r"[^\x20-\x7e]", "", b.split(b"\0")[0].decode("latin1"))
-    return {"type": "DJI DroneID", "crc_ok": True, "inner_crc_ok": ok, "sequence": v[3], "serial": txt(v[5]),
-            "model": DEVICE_TYPES.get(v[19], f"type {v[19]}"), "lat": deg(v[7]), "lon": deg(v[6]),
-            "altitude_m": round(v[8] / 3.281, 1), "height_m": round(v[9] / 3.281, 1),
-            "v_north": v[10], "v_east": v[11], "v_up": v[12],
-            "pilot_lat": deg(v[15]), "pilot_lon": deg(v[16]), "home_lat": deg(v[18]), "home_lon": deg(v[17])}
+    """176 bytes that passed the 24-bit checksum. Byte 0 is the message length, and a second checksum follows the message."""
+    n = by[0] + 1
+    ok = 10 <= n <= len(by) - 5 and _crc16(by[:n]) == int.from_bytes(by[n:n + 2], "little")
+    r = {"type": "DJI DroneID", "crc_ok": True, "inner_crc_ok": ok}
+    if by[2:6] in (b"INFP", b"CRYP"):                    # O4 packets name themselves, and 4 open bytes identify the session
+        return {**r, "encrypted": True, "session": by[6:10].hex(), "message": "encrypted", "note": "O4 DroneID: contents are encrypted. Only the session code is readable"}
+    if by[1] == 0x10 and ok:
+        t = telemetry(by[2], by[3:])
+        if t:
+            return {**r, **t}
+    if by[1] == 0x10:                                    # don't show scrambled bytes as a serial number or position
+        return {**r, "encrypted": True, "message": "encrypted", "note": "DroneID from a DJI drone, but its contents are encrypted or in an unknown layout"}
+    return {**r, "message": f"0x{by[1]:02x}", "note": "valid DroneID frame that carries no telemetry"}
 
 
 # ---------------------------------------------------------------- burst demod

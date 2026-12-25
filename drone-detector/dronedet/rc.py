@@ -155,6 +155,12 @@ _SOP = """83F7A82D7A4464D3 3F2C4EAA71487AC9 17FF9E213690C782 BC5D9A5BEE7F42EB 24
 C0908FBB7C8E2B8E 8069268008F849E7 7D2D4954D08040C1 B6F2E61B805A36B4 42AE9C1CDA6705F6 9B75F7E0148DB580 BF5498B9B7305A88 35D1FC9723D4C988
 E1D631265FBD4093 DC68089997AEAF8C C30E01160E3206BA E08301FAAB3E8FAC 5CD59CB8469C7D84 F1C6FE5C9DA54FB7 58B5B3DD0E28F1B0 5F303B569645F4A1
 03BC6E8AEFBDFEF8 8817133B2DBF06D6 F1943021A11C88A9 D0D28EBC822FE3B4 8CFA479B83A566D0 07BD9F26C8310FB8 EF039589B471619D 40BA97D5864FCCD1""".split()
+# Walkera DEVO, Nine Eagles J6 Pro and Traxxas use the same chip with other codes (sent lowest bit first, as listed)
+_DEVO = """3C37CC91E2F8CC91 9BC5A10FAD39A20F EF64B02AD28FB12A 66CD7C50DD267C50 5CE1F644AD16F644 5ACCAE46B631AE46 A178DC3C9E82DC3C B98E19746F651874
+DFB1C04962DFC149 97E514727F1A1472 82C790362103FF17 E2F8CC913C37CC91 AD39A20F9BC5A10F D28FB12AEF64B02A DD267C5066CD7C50 AD16F6445CE1F644
+B631AE465ACCAE46 9E82DC3CA178DC3C 6F651874B98E1974 62DFC149DFB1C049""".split()
+_NS = len(_SOP)
+_SOP += _DEVO
 _SB = np.array([np.unpackbits(np.frombuffer(bytes.fromhex(h), np.uint8), bitorder="little") for h in _SOP])
 _SOPT = np.concatenate([_SB, np.array([np.unpackbits(np.frombuffer(bytes.fromhex(h), np.uint8)) for h in _SOP])]) * 2. - 1
 
@@ -175,7 +181,8 @@ def spektrum(d, sps):
             c = _SOPT @ s[a:a + 64]
             k = int(np.argmax(np.abs(c)))
             if abs(c[k]) >= 52:                                    # at most 6 of 64 chips wrong
-                return {"rc": "Spektrum DSM2/DSMX", "id": "", "note": f"start code {k % 40}", "check": False}
+                k %= len(_SOP)
+                return {"rc": "Spektrum DSM2/DSMX" if k < _NS else "Walkera DEVO family", "id": "", "note": f"start code {k}", "check": False}
     return None
 
 
@@ -273,15 +280,64 @@ def frsky(x, fs, f):
     return None
 
 
+# ------------------------------------------------------------------ CC2500 chip, sync word D391. Settings from the Multiprotocol
+# project. (name, bits per second, shortest and longest burst in us, how often the sync word is sent)
+CC2500 = [("FrSky ACCESS", 125e3, 2300, 3700, 2), ("Futaba S-FHSS", 128143., 1100, 1900, 2), ("Futaba T-FHSS Air", 128143., 1200, 2300, 1),
+          ("Graupner HoTT", 249939., 2900, 4500, 2), ("Futaba T-FHSS (surface)", 384e3, 360, 640, 1)]
+_DD = {1: bits("aaaaaad391"), 2: bits("aad391d391")}
+
+
+def crc_low(p):
+    """CRC-16, lowest bit first (0x8408)"""
+    c = 0xFFFF
+    for v in p:
+        c ^= v
+        for _ in range(8):
+            c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
+    return c
+
+
+def tfhss_code(p, fabs):
+    """T-FHSS Air scrambles its bytes with the transmitter's ID and the channel number, but the checksum is of the plain bytes. Checksums are
+    linear, so once the channel is taken out the difference left over depends only on the ID: it is the same in every packet of one radio."""
+    n = (fabs - 2407.5e6) / 2e6 + 1
+    if len(p) < 17 or not .8 < n < 31.2 or abs(n - round(n)) > .1:
+        return None
+    q = bytearray(p[:15])
+    for i in (6, 12):
+        q[i] ^= round(n)
+    return f"{crc_low(q) ^ int.from_bytes(p[15:17], 'little'):04x}"
+
+
+def cc2500(x, fs, f, us, fabs):
+    for name, rate, lo, hi, twice in CC2500:
+        if not lo <= us <= hi:
+            continue
+        y = extract(x, fs, f, rate * 1.15 + 170e3, rate * 8)
+        for b in find(demod(y, 8), 8, _DD[twice], .8, 1, both=True):
+            p = pack(b[40:])
+            if name == "FrSky ACCESS" and len(p) >= 36 and p[0] == 33:
+                return {"rc": name, "id": p[1:4].hex(), "check": crc16(p[:34], 0xFFFF, 0x8005) == int.from_bytes(p[34:36], "big")}
+            if name == "Futaba S-FHSS" and len(p) >= 15 and p[0] in (0x80, 0x81, 0x82) and any(crc16(p[:13], i, 0x8005) == int.from_bytes(p[13:15], "big") for i in (0xFFFF, 0)):
+                return {"rc": name, "id": p[1:3].hex(), "check": True}
+            if name == "Futaba T-FHSS Air":
+                c = tfhss_code(p, fabs)
+                if c is None:
+                    continue
+                return {"rc": name, "id": "", "check": False, "note": f"radio code {c}"}
+            return {"rc": name, "id": "", "check": False}
+    return None
+
+
 # ------------------------------------------------------------------ fixed headers measured from recordings (RFUAV), not from
 # transmitter source code. Only the header is matched: no checksum is known and no transmitter ID can be read.
 # (name, chips or symbols per second, header, burst length range in us, wrong symbols allowed)
 MEASURED = [
     # 96 chips, the same on a T14SG, T16IZ and T18SZ, so it belongs to the protocol
     ("Futaba", 1.5e6, "010010111100010010000111011011110001001000011101101111000100100001110110111100010010000111011011", (1100, 1900), 6),
-    # one radio each: part of the header may be that radio's own ID
+    # one radio each: part of the header may be that radio's own ID. The FrSky one is ACCESS with its sync word cut short
     ("FlySky AFHDS 3 (EL18)", 1.3e6, "10101010101010010000111110111000101010101010101010101010", (300, 700), 2),
-    ("FrSky (X20R)", 125e3, "01010101011010011100100011101001110010001001000010011111", (2300, 3600), 2),
+    ("FrSky ACCESS", 125e3, "01010101011010011100100011101001110010001001000010011111", (2300, 3600), 2),
 ]
 
 
@@ -316,14 +372,14 @@ def decode_burst(x, fs, f, bw, us, fabs):
         if r is None and us > 1200:
             r = hubsan(demod(y, 40), 40)
     if r is None:
-        r = measured(x, fs, f, us)
+        r = cc2500(x, fs, f, us, fabs) or measured(x, fs, f, us)
     if r is None and .5e6 < bw < 1.4e6 and us > 350:
         r = read_lora(x, fs, f, fabs)
     return [{"type": "RC remote", "frame": r["rc"], **r}] if r else []
 
 
 def narrow_bursts(x, fs, half, snr_db=8.):
-    """(start s, length s, frequency) of steady signals about 30-400 kHz wide and at least 2.5 ms long"""
+    """(start s, length s, frequency) of steady signals about 30-400 kHz wide and at least 1.2 ms long"""
     n = 512 if fs > 14e6 else 256
     k = max(4, int(3.2e-4 * fs / n))
     m = len(x) // (n * k)
@@ -339,8 +395,8 @@ def narrow_bursts(x, fs, half, snr_db=8.):
     T, out = k * n / fs, []
     for i, s in enumerate(ndi.find_objects(lab)):
         h, w = s[0].stop - s[0].start, (s[1].stop - s[1].start) * fs / n
-        if 2.5e-3 <= h * T <= 9e-3 and w <= .75e6:
+        if 1.2e-3 <= h * T <= 9e-3 and w <= .75e6:
             q = P[s].sum(0)
             q = q * (q > .1 * q.max())
             out.append((s[0].start * T, h * T, float((q * f[s[1]]).sum() / q.sum())))
-    return out[:60]
+    return sorted(out, key=lambda q: -q[1])[:100]

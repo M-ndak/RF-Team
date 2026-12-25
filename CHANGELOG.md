@@ -2,6 +2,49 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v3.0.0 (2026-12-26)
+
+A desktop app instead of a web page, full DroneID flight data, and the 2.4 GHz gaps that could be closed. New detectors were added beside the old ones; no old threshold changed.
+
+### Added
+- Desktop window (Qt). Nothing runs in the browser any more
+- RF spectrum tab: live spectrum and waterfall for the whole band or one channel, with max hold, average, channel markers and detections
+- Decoded IDs tab: position, altitude, height, heading, direction of travel, speeds, climb rate, pilot and home position, GPS time and a map of the path. Positions are logged to `results/drone_positions.csv`
+- Remotes: Futaba T-FHSS Air (T10J), S-FHSS and T-FHSS surface, FrSky ACCESS with ID and checksum, Graupner HoTT, Walkera DEVO family, ExpressLRS F500/F1000
+- Analog PAL and NTSC video
+- Remote ID over Bluetooth Long Range, the French Wi-Fi beacon, and the full fields of DJI's Wi-Fi beacon
+- ExpressLRS is searched for on every channel without needing a visible burst, which finds it 6 to 9 dB weaker
+- Live: a channel where something drone-like was heard gets every second snapshot for about 8 s
+- The computer's own Wi-Fi and Bluetooth and an ESP32 can listen all the time, with or without a Pluto
+- More drone makers' addresses and network names
+
+### Changed
+- Channel plan: the first centre moved from 2413.2 to 2410.6 MHz and each view is 19 MHz wide. It now takes in all three Bluetooth advertising channels
+- While a channel gets extra snapshots, a live alarm is held twice as long
+- `run_app.bat` installs four more packages the first time (Qt, pyqtgraph, pyserial, bleak)
+
+### Fixed
+- DroneID speeds are in m/s. The heading was read but never shown
+- Encrypted O4 DroneID showed made-up serial numbers. It is now labelled encrypted
+- 802.11g/a frames were only read on Wi-Fi channels 1, 6 and 11. All 13 now work
+
+### Removed
+- The web page and its local server
+
+### Whole development recordings with an alarm
+
+| Set | v2.3.1 | v3.0.0 |
+|---|---|---|
+| DroneDetect (drones) | 49 of 49 | 49 of 49 |
+| RFUAV (drones and remotes) | 35 of 55 | 54 of 55 |
+| NIST (no drone) | 3 of 72 | 3 of 72 |
+
+NIST: 72 development captures, the same three alarms in both versions. The gain on RFUAV includes what v2.4.0 added.
+
+### Not tested yet
+- The window on Windows, the three extra radios on real hardware, and the new channel plan on a physical Pluto
+- S-FHSS, T-FHSS surface, HoTT, Walkera, F500/F1000, analog video, Bluetooth Long Range and the French beacon on real signals; only generated ones
+
 ## v2.4.2 (2026-12-24)
 
 ### Fixed

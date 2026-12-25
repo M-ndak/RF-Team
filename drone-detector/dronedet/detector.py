@@ -2,6 +2,7 @@
 import json
 from functools import lru_cache
 import os
+import time
 import numpy as np
 from scipy import fft as sfft, ndimage as ndi
 from . import droneid, wifi, ble, native, rc
@@ -14,8 +15,9 @@ _OUI = {k.lower(): v for k, v in VENDORS["oui"].items()}
 
 def drone_vendor(fr):
     for m in (fr.get("tx") or "", fr.get("rx") or ""):      # an ACK names only the receiver, which still proves it is there
-        if m and not fr.get("random_addr") and _OUI.get(m[:8]):
-            return _OUI[m[:8]]
+        v = _OUI.get(m[:8]) or _OUI.get(m[:10])              # some makers own only a sixteenth of a prefix
+        if v and not fr.get("random_addr"):
+            return v
     s = fr.get("ssid", "").lower()
     for p, v in VENDORS["ssid_prefix"].items():
         if s.startswith(p.lower()):
@@ -343,11 +345,17 @@ def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     if b["bw"] > 3.2e6:
         c = b["f"]
         wide = b["bw"] > 11e6
+        lo, hi = c - b["bw"] / 2, c + b["bw"] / 2
+        half = min(fs * .45, 9.5e6) if fs < 21e6 else fs / 2
+        cut = max(-lo, hi) > half - .7e6 and b["bw"] > 5e6 and 2.40e9 < fa < 2.49e9
+        if cut and b["bw"] < 16e6:                     # one side is outside the view: take the centre from the other side
+            c, wide = (lo + 8.4e6 if hi > -lo else hi - 8.4e6), True
+            fa = fc + c
         if wide and 2.40e9 < fa < 2.49e9:              # snap to the Wi-Fi channel grid
             c = 2407e6 + 5e6 * round((fa - 2407e6) / 5e6) - fc
         if wide or b["fill"] > 0.5:
             b["kind"] = "wifi" if wide else "other"
-        if p.dec_wifi and budget[0] > 0 and b["us"] > 24 and abs(c) + (8.5e6 if wide else 0) < fs / 2:
+        if p.dec_wifi and budget[0] > 0 and b["us"] > 24 and abs(c) + (2e6 if wide else 0) < fs / 2:     # Wi-Fi repeats its data over the band, so two thirds of it is enough
             budget[0] -= 1
             b["frames"] = wifi.decode_burst(s[:int(8e-3 * fs)], fs, c, 17e6 if wide else b["bw"])
             if b["frames"]:
@@ -369,8 +377,17 @@ def as_remote(b, p):
 # ------------------------------------------------------------------ tracker
 LABEL = {"drone_control": "Drone control link", "drone_video": "Drone video link", "drone_wifi": "Drone Wi-Fi link",
          "drone_id": "DJI DroneID broadcast", "drone_weak": "Weak drone video link (below noise)",
-         "drone_rc": "Hobby remote control", "rc": "Hobby remote control (alarm off)",
+         "drone_rc": "Hobby remote control", "drone_analog": "FM video transmitter", "rc": "Hobby remote control (alarm off)",
          "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "hopper?": "Unknown narrowband hopper", "other": "Unclassified"}
+
+
+FLIGHT = ("lat", "lon", "altitude_m", "height_m", "heading", "course", "speed_ms", "v_north", "v_east", "v_up", "pitch", "roll", "pilot_lat", "pilot_lon", "home_lat", "home_lon",
+          "gps_time", "state", "operator_id", "description", "ua_type", "encrypted", "session")
+
+
+def flight(e):
+    """everything an identity says about the flight itself"""
+    return {k: e[k] for k in FLIGHT if e.get(k) is not None}
 
 
 class Tracker:
@@ -425,13 +442,21 @@ class Tracker:
                 key, cls = f"RID {f.get('tx') or rid.get('serial')}", rid["type"]     # Bluetooth sends one field per message
         e = self.ids.setdefault(key, {"class": cls, "n": 0, "first": t, "vendor": ven, "types": {}})
         e["n"] += 1
-        e["last"] = t
+        e["last"], e["wall"] = t, time.time()
         e["snr"] = b.get("snr")
         for k, v in f.items():
             if k not in ("t", "remote_id", "frame", "type") and v not in (None, ""):
                 e[k] = v
         if rid:
             e.update({k: v for k, v in rid.items() if k != "type" and v is not None})
+        now = {**f, **(rid or {})}
+        if "speed_ms" in now and "course" in now and now["course"] is None:
+            e.pop("course", None)                                   # it stopped moving, so the old direction of travel no longer holds
+        if now.get("lat") is not None:
+            tr = e.setdefault("track", [])
+            if not tr or tr[-1][1:3] != (now["lat"], now["lon"]):
+                tr.append((time.time(), now["lat"], now["lon"], now.get("height_m")))
+                del tr[:-2000]
         ty = f.get("frame") or f.get("message") or "telemetry"
         e["types"][ty] = e["types"].get(ty, 0) + 1
 
@@ -490,8 +515,8 @@ class Tracker:
         macs = {}
         for k, e in list(self.ids.items()):
             if e["class"] == "DroneID":
-                o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"),
-                                     "height": e.get("height_m"), "note": e.get("note") or ("" if e.get("inner_crc_ok") else "position data failed its own check")})
+                o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "height": e.get("height_m"), **flight(e),
+                                     "note": e.get("note") or ("encrypted, no position can be read" if e.get("encrypted") else "" if e.get("inner_crc_ok") else "position data failed its own check")})
             elif e["class"] == "Remote control":
                 o["rc"].append({"id": ("ID " + e["id"]) if e.get("id") else e["rc"], "name": e["rc"], "n": e["n"], "note": e.get("note") or (f"sent by the {e['side']}" if e.get("side") else "")})
             elif e["class"] in ("Wi-Fi", "BLE"):
@@ -504,7 +529,7 @@ class Tracker:
                 q["name"] = q["name"] or e["vendor"]
                 q["ssid"] = q["ssid"] or e.get("ssid") or ""
             else:
-                o["remoteid"].append({"id": e.get("serial") or k, "name": e["class"], "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"), "height": e.get("height_m"), "note": e.get("via") or ""})
+                o["remoteid"].append({"id": e.get("serial") or k, "name": e["class"], "n": e["n"], "height": e.get("height_m"), **flight(e), "note": e.get("via") or ""})
         o["mac"] = sorted(macs.values(), key=lambda q: -q["n"])
         return o
 
@@ -557,6 +582,8 @@ class Tracker:
                 why = f"matches the {FP_LABEL.get(c['fp'], 'DJI')} symbol pattern at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
                 if kind == "drone_rc":
                     why = f"contains the fixed bit pattern of {c['rc']}. The remote sends this, so the pilot is likely nearby"
+                if kind == "drone_analog":
+                    why = "steady FM signal that repeats with every picture line. Older FPV drones send this, and so do wireless cameras"
                 if kind == "drone_weak":
                     why = f"steady 15 kHz pattern {med('rho'):.1f}x background, below the noise"
             elif kind == "hopper?":

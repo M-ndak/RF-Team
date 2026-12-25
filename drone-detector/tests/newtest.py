@@ -1,0 +1,136 @@
+"""Checks added in v3: DroneID telemetry, new remotes and links, Wi-Fi coverage, staying on a channel, the computer's own radios.
+Everything here is generated. selftest.py runs it; python tests/newtest.py runs it alone."""
+import ctypes
+import os
+import sys
+import types
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [R, os.path.join(R, "tests")]
+import numpy as np
+import rcsynth
+import synth as S
+from dronedet import ble, detector as D, droneid, engine, links, live, pcradio, rc, remoteid, wifi
+from dronedet.dsp import extract
+from dronedet.params import Params
+
+FS = 20e6
+
+
+def look(x, fc=2437e6, **over):
+    """all signals the engine names in one snapshot"""
+    x = x.astype(np.complex64)
+    p = Params(over)
+    fl = D.noise_floor(x, FS, p, 9.5e6, None)
+    k, w, _ = engine.detect_block(x, 0, True, FS, fc, 9.5e6, dict(p), fl, False, 2)
+    return k + w
+
+
+def run(check):
+    # ---- DroneID
+    a = dict(lat=18.5204, lon=73.8567, alt=612., height=40., vn=5., ve=-5., vu=1.5, heading=250.)
+    x = S.place(S.noise(int(.05 * FS), .15, 3), S.droneid_burst(S.droneid_payload(**a)), 15.36e6, FS, .02, 2.5e6, 1.)
+    d = next((f for b in look(x, 2427e6) for f in b["frames"] if f.get("type") == "DJI DroneID"), {})
+    check("DroneID: every flight value comes back as sent", bool(d) and abs(d["lat"] - 18.5204) < 6e-6 and abs(d["lon"] - 73.8567) < 6e-6 and abs(d["altitude_m"] - 612) < .4 and abs(d["height_m"] - 40) < .4
+          and d["heading"] == 250. and d["course"] == 315. and abs(d["speed_ms"] - 7.07) < .01 and d["v_up"] == 1.5 and abs(d["pilot_lat"] - 18.5194) < 6e-6 and abs(d["home_lat"] - 18.5184) < 6e-6 and d["gps_time"].endswith("UTC"))
+    q = bytearray(176)
+    q[:10] = bytes([88, 0x10]) + b"INFP" + b"\1\2\3\4"
+    e = droneid.parse(bytes(q))
+    check("DroneID: an encrypted O4 packet is labelled, without a made-up serial number or position", e.get("encrypted") and e["session"] == "01020304" and "serial" not in e and "lat" not in e)
+    q = bytearray(S.droneid_payload(**a).ljust(176, b"\0"))
+    q[20] ^= 0x55
+    e = droneid.parse(bytes(q))
+    check("DroneID: a packet that fails its inner checksum shows no position", "lat" not in e and "serial" not in e)
+    m = bytearray(25)
+    m[0], m[1], m[2], m[3], m[4] = 0x12, 0x22, 40, 60, 4
+    m[5:13] = int(18.52e7).to_bytes(4, "little") + int(73.85e7).to_bytes(4, "little")
+    r = remoteid.message(bytes(m))
+    check("Remote ID: position, direction, speed and climb rate", abs(r["lat"] - 18.52) < 1e-6 and r["course"] == 220 and r["speed_ms"] == 15. and r["v_up"] == 2. and r["state"] == "in the air")
+    fr = bytes([1, 1, 1, 4, 4]) + int(18.52e5).to_bytes(4, "big") + bytes([5, 4]) + int(73.85e5).to_bytes(4, "big") + bytes([10, 1, 7, 11, 2, 0, 90])
+    r = remoteid.from_ie(remoteid.FR_OUI + b"\1" + fr) or {}
+    check("Remote ID: the French beacon", abs(r.get("lat", 0) - 18.52) < 1e-5 and r.get("speed_ms") == 7 and r.get("heading") == 90)
+
+    # ---- links that are hard to see
+    rng = np.random.default_rng(4)
+    sent = lambda l, n: any((b.get("rc") or "").startswith(n) for b in l)
+    check("ExpressLRS F500 and F1000", sum(sent(look(S.flrc_stream(.05, rng) + S.noise(1000000, .4, k)), "ExpressLRS F500") for k in range(4)) == 4)
+    n = 0
+    for k in range(6):
+        b, _, bw = rcsynth.ALL["ExpressLRS"]
+        x = S.noise(1000000, 1., k).astype(np.complex64)
+        for t in (.005, .02, .035):
+            s = b(rng)
+            f = 2400.4e6 + 1e6 * int(rng.integers(30, 44)) - 2437e6
+            i = int(t * FS)
+            x[i:i + len(s)] += np.sqrt(2 * bw / FS) * s * np.exp(2j * np.pi * f / FS * np.arange(len(s)))
+        n += bool(links.lora_scan(x, FS, 2437e6, 9.5e6))
+    check(f"ExpressLRS at the level of the noise ({n} of 6 snapshots)", n >= 5)
+    check("ExpressLRS search finds nothing in plain noise", not any(links.lora_scan(S.noise(1000000, 1., 50 + k).astype(np.complex64), FS, 2437e6, 9.5e6) for k in range(10)))
+    for name, T in links.LINES.items():
+        l = look(S.analog(.05, rng, line=T) * np.exp(2j * np.pi * 2e6 / FS * np.arange(1000000)) + S.noise(1000000, .3, 1))
+        check(f"Analog video, {name}, and it is not mistaken for DJI", sent(l, f"Analog video ({name})") and not any(b.get("fp") for b in l))
+    for s8 in (True, False):
+        ad = bytes([30, 0x16, 0xFA, 0xFF, 0x0D, 1]) + S.rid_pack()[1][0]
+        l = look(S.place(S.noise(1000000, .3, 5), S.ble_coded(ad, s8=s8), 8e6, FS, .01, 2420e6 - 2424e6), 2424e6)
+        check(f"Bluetooth Long Range Remote ID at {125 if s8 else 500} kb/s", any(f.get("remote_id", {}).get("serial", "").startswith("TEST") for b in l for f in b["frames"]))
+    got = {rc.cc2500(np.r_[np.zeros(4000), rcsynth.tfhss_air(rng, n=n), np.zeros(4000)], FS, 0., 1450, 2407.5e6 + 2e6 * (n - 1))["note"] for n in (2, 9, 30)}
+    check("Futaba T-FHSS Air: one radio gives the same code on every channel", len(got) == 1)
+
+    # ---- the channel plan
+    F, cover = 100e6, {"OFDM": set(), "DSSS": set()}
+    for name, sig, rate in (("OFDM", S.ofdm6(S.beacon()), 20e6), ("DSSS", S.dsss1(S.beacon()), 22e6)):
+        for ch in range(1, 14):
+            f = 2407e6 + 5e6 * ch
+            for fc in live.SCAN:
+                if abs(f - fc) < 9e6 and ch not in cover[name]:
+                    y = extract(S.place(S.noise(int(.012 * F), 1e-6), sig, rate, F, .003, f - fc), F, 0., 19.6e6, FS)
+                    if any(q.get("remote_id") for b in look(y + S.noise(len(y), .1), fc) for q in b["frames"]):
+                        cover[name].add(ch)
+    check(f"Scan: Wi-Fi Remote ID is read on all 13 channels ({len(cover['OFDM'])} and {len(cover['DSSS'])})", all(len(v) == 13 for v in cover.values()))
+    half = live.LiveSource(live.SCAN, FS, .05).half
+    seen = lambda f, w: any(abs(f - c) + w <= half for c in live.SCAN)
+    check("Scan: all three Bluetooth advertising channels and every DroneID channel are inside the view", all(seen(f, .6e6) for f in ble.ADV) and all(seen(f, 4.6e6) for f in droneid.CHANNELS if 2.41e9 < f < 2.48e9))
+    check("Scan: there is no hole between 2401.2 and 2483.9 MHz", all(seen(f, 0) for f in np.arange(2401.2e6, 2483.9e6, 1e5)))
+    u = live.LiveSource(live.SCAN, FS, .05)
+    o = u.order()
+    first = [next(o) for _ in range(6)]
+    u.notice(live.SCAN[4])
+    then = [next(o) for _ in range(36)]
+    share = then.count(live.SCAN[4]) / 36
+    after = [next(o) for _ in range(300)][-12:]
+    check(f"Staying on a channel: it gets {share * 100:.0f}% of the snapshots, all others keep their turn, and it ends by itself", first == live.SCAN and share > .45 and all(then.count(c) >= 3 for c in live.SCAN) and after.count(live.SCAN[4]) == 2)
+
+    # ---- the computer's own radios
+    ie = S.beacon(b"TELLO-ABCDEF", "60601f112233")[36:-4]
+    n = 2
+    buf = ctypes.create_string_buffer(8 + n * ctypes.sizeof(pcradio.Bss) + len(ie))
+    L = pcradio.BssList.from_buffer(buf)
+    L.n = n
+    for i, mhz in enumerate((2437, 5180)):
+        a = ctypes.addressof(buf) + 8 + i * ctypes.sizeof(pcradio.Bss)
+        e = pcradio.Bss.from_address(a)
+        e.bssid[:] = bytes.fromhex("60601f112233")
+        e.rssi, e.freq_khz, e.timestamp = -61, mhz * 1000, 5
+        e.ie_offset, e.ie_size = ctypes.addressof(buf) + 8 + n * ctypes.sizeof(pcradio.Bss) - a, len(ie)
+    ctypes.memmove(ctypes.addressof(buf) + 8 + n * ctypes.sizeof(pcradio.Bss), ie, len(ie))
+    l = pcradio.read_bss_list(ctypes.addressof(buf))
+    check("Windows Wi-Fi list: address, network name and Remote ID; 5 GHz is left out", ctypes.sizeof(pcradio.Bss) == 360 and len(l) == 1 and l[0][2]["tx"] == "60:60:1f:11:22:33" and l[0][2]["ssid"] == "TELLO-ABCDEF" and l[0][2]["remote_id"]["serial"].startswith("TEST"))
+    fr = S.beacon()
+    line = f"W,6,-70,{fr.hex()}\n"
+    f = pcradio.esp32_line(line)
+    check("ESP32 line: read, and a damaged one is refused", f and f["remote_id"]["serial"].startswith("TEST") and f["freq"] == 2437e6 and pcradio.esp32_line(line.replace("60601f", "60611f")) is None and pcradio.esp32_line("boot: hello") is None)
+    msg = S.rid_pack()[1][0]
+    f = pcradio.advert_frame("C0-FF-EE-11-22-33", "drone", -50, {"0000fffa-0000-1000-8000-00805f9b34fb": b"\x0d\x01" + msg})
+    check("Bluetooth advertisement from the computer's own radio", f["remote_id"]["serial"].startswith("TEST") and f["tx"] == "c0:ff:ee:11:22:33" and f["random_addr"])
+    src = pcradio.NoPluto(.01)
+    src.side = types.SimpleNamespace(take=lambda: [pcradio.esp32_line(line)])
+    got = []
+    r = engine.run(src, Params(), on_block=lambda i: got.extend(w["alarm"] for w in i["windows"]), want_image=True, should_stop=lambda: len(got) >= 3)
+    e = list(r["ids"].values())
+    check("Without a Pluto, a Remote ID from another radio raises the alarm", any(got) and e and e[0]["serial"].startswith("TEST"))
+
+
+if __name__ == "__main__":
+    bad = []
+    run(lambda n, ok: (bad.append(n) if not ok else None, print(("PASS  " if ok else "FAIL  ") + n, flush=True)))
+    print("\nAll good" if not bad else f"\n{len(bad)} problem(s)")
+    sys.exit(bool(bad))

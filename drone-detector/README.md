@@ -1,4 +1,4 @@
-# Drone detector test bench
+# Drone detector
 
 Detects drones, above all DJI, at 2.4 GHz, live from an ADALM-Pluto SDR or from raw IQ recordings. See [CHANGELOG](../CHANGELOG.md) for versions.
 
@@ -6,38 +6,55 @@ Contents: [Run](#run) · [Live from a Pluto](#live-from-a-pluto) · [Datasets](#
 
 ## Run
 
-Double-click `run_app.bat` (needs Python 3.10+). A page opens at http://127.0.0.1:8737. Nothing leaves the computer.
+Double-click `run_app.bat` (needs Python 3.10+). A desktop window opens. Nothing leaves the computer.
 
 | Tab | What it does |
 |---|---|
-| Playback | Spectrum, alarm, live accuracy, candidates with reasons, decoded identities |
-| Accuracy | Scores many recordings, updating with every 200 ms window. Alarm rule sliders re-score at once |
-| Decoded IDs | DroneID, drone MAC address and Remote ID: decoded or not, per drone and per recording |
+| Monitor | Alarm, signal picture, evidence, every signal with the reason for its verdict, alarm log |
+| RF spectrum | Live spectrum above a waterfall: max hold, average, channel markers, detections marked, a readout under the mouse. Live, either the whole band or one channel |
+| Decoded IDs | Position, altitude, height, heading, direction, speed, climb rate, pilot and home position of every decoded drone, with a map of its path. Also drone MAC addresses and remotes |
+| Accuracy | Scores many recordings. Alarm rule values re-score at once |
 | Features | 19 measurements for each signal, and a CSV of every burst |
+
+F5 starts, Esc stops. If the app doesn't open, look in `results/app_log.txt`.
 
 `python tools/regress.py "D:\Drone Datasets" baseline.json` scores the development recordings; add `--compare baseline.json` after a change to see what got worse.
 
 `python make_example.py "D:\Drone Datasets\Examples"` writes a made-up Remote ID recording to try.
 
-Other commands: `python tests/selftest.py` checks everything. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
+Other commands: `python tests/selftest.py` checks every decoder and rule. `python tests/guitest.py` drives the window without a screen. `python find_fingerprint.py "file.dat"` learns the symbol pattern of a drone the detector misses; put the result in `custom_scs_khz` and `custom_cp_ratio`.
 
 ## Live from a Pluto
 
 1. Install the [USB driver](https://github.com/analogdevicesinc/plutosdr-m2k-drivers-win/releases/latest) and the libiio **0.x** Windows setup `.exe` from [libiio releases](https://github.com/analogdevicesinc/libiio/releases).
 2. Run `run_app.bat` once, then `install_pluto.bat`.
-3. Plug the Pluto into its middle USB port. In the app choose **Live Pluto**, press **Test**, then **Start live**.
+3. Plug the Pluto into its middle USB port. In the app choose **Live**, press **Test**, then **Start**.
 
-No Pluto yet? Tick **Simulate** to replay a recording as if it were live, with the same tuning, bandwidth and gaps.
+No Pluto yet? Choose **Replay the recording as if live**, which has the same tuning, bandwidth and gaps.
 
 | Setting | Meaning |
 |---|---|
-| Channels | Scan hops over six centres covering 2404-2484 MHz. Stay on one listens to a single 18 MHz slice more often |
+| Scan | Steps over six centres covering 2401-2484 MHz. Stay on one frequency listens to a single 19 MHz slice more often |
 | Gain | Tick **Automatic**: the app sets it for each channel, between 0 and 64 dB. By hand, try 30-40 dB next to a laptop, phone or router, and 50-60 dB outdoors away from them |
 | Snapshot | Length of each gap-free capture |
 | Save snapshots that alarm | Keeps the raw signal behind each alarm in `Captures`, so a false alarm can be replayed and studied |
-| What's really there | Tell the app, and it scores its accuracy live |
+| Really there | Tell the app, and it scores its accuracy live |
 
-USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`. The app only receives; it never transmits.
+USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`, and decoded drone positions to `results/drone_positions.csv`. The app only receives; it never transmits.
+
+**Staying on a channel.** After something drone-like is heard, its channel gets every second snapshot for about 8 s, at most two channels at once. The rest of the band is still searched, at half the pace.
+
+### Radios that listen all the time
+
+The Pluto hears any one channel only a few percent of the time. These fill the gaps for Remote ID and drone Wi-Fi names, with or without a Pluto:
+
+| Radio | Reads | Setup |
+|---|---|---|
+| This computer's Wi-Fi | Beacons of all nearby 2.4 GHz networks, with Remote ID or DJI's Wi-Fi DroneID in them | Tick it. Windows needs Location turned on (Settings > Privacy & security) |
+| This computer's Bluetooth | Advertisements, with Remote ID in them. Long Range only if the adapter supports it | Tick it |
+| ESP32 on USB | Beacons and Remote ID on one Wi-Fi channel without a break, channel 6 at first | Flash `esp32/wifi_listener`, close the Arduino serial monitor, then pick its port |
+
+Tested so far: the ESP32 sketch compiles, and all three readers pass on made-up data. None has run on real hardware yet.
 
 Live reception has run on a physical Pluto since 2026-12-24. How often it misses a drone or gives a false alarm live has not been measured.
 
@@ -80,9 +97,12 @@ flowchart TD
     C --> G["Weak-signal scan"]
     C --> H["DroneID search"]
     C --> N["Narrow-signal finder"]
+    C --> V["ExpressLRS and analog video search"]
+    W["PC Wi-Fi, PC Bluetooth, ESP32"] --> K
     E --> I["Symbol timing match<br/>OcuSync, O4, Lightbridge, narrow Wi-Fi"]
     E --> J["Hobby remote decoders"]
     N --> J
+    V --> M
     E --> K["Wi-Fi and Bluetooth decoders<br/>MAC address, name, Remote ID"]
     I -->|DroneID-sized burst| L["DroneID decoder<br/>serial, positions"]
     H --> L
@@ -94,7 +114,9 @@ flowchart TD
     K --> M
     L --> M
     M --> O["Alarm rule"]
-    O --> P["Web page"]
+    O --> P["Desktop window"]
+    L --> S["results/drone_positions.csv"]
+    M -->|drone-like: come back often| A
     O --> Q["results/live_log.csv"]
     O --> R["Captures folder<br/>if saving is on"]
 ```
@@ -107,14 +129,17 @@ flowchart TD
 | Burst finder, timing match, scans | `native/dronecore.cpp`, with a slower Python version of most of it in `dronedet/detector.py` |
 | Naming bursts, tracker, alarm rule | `dronedet/detector.py` |
 | Decoders | `dronedet/droneid.py`, `wifi.py`, `ble.py`, `remoteid.py`, `rc.py` |
+| ExpressLRS and analog video searches | `dronedet/links.py` |
+| PC Wi-Fi, PC Bluetooth, ESP32 | `dronedet/pcradio.py`, `esp32/wifi_listener` |
 | Wi-Fi 6 rejection | `dronedet/wifi6.py` |
-| Web app and logs | `app.py`, `web/index.html` |
+| Playing, logs, scoring | `dronedet/session.py` |
+| Window | `app.py`, `dronedet/gui.py` |
 
 ### 1. Receiving
 
 **IQ samples.** The Pluto shifts a slice of the band down to zero frequency and measures it 20 million times a second. Each sample is a pair of numbers, I and Q. Together they give the wave's strength and its phase (angle).
 
-**Channel plan.** The band is about 80 MHz wide, but one tuning hears only 18 MHz of it (9 MHz either side of the centre). The app hops over six centres: 2413.2, 2429.5, 2437.0, 2444.5, 2460.8 and 2474.5 MHz. Each stop is one 50 ms snapshot without gaps, after 1 ms is thrown away while the tuner settles. A pass takes at least 0.3 s, and longer in practice because USB 2.0 can't keep up.
+**Channel plan.** The band is about 80 MHz wide, but one tuning hears only 19 MHz of it (9.5 MHz either side of the centre). The app steps over six centres: 2410.6, 2429.5, 2437.0, 2444.5, 2460.8 and 2474.5 MHz. Each stop is one 50 ms snapshot without gaps, after 1 ms is thrown away while the tuner settles. A pass takes at least 0.3 s, and longer in practice because USB 2.0 can't keep up. The plan leaves no hole between 2401.2 and 2483.9 MHz, and takes in all 13 Wi-Fi channels and all three Bluetooth advertising channels.
 
 **Automatic gain.** Gain is the receiver's volume. Too high and strong signals clip, too low and weak ones vanish. The app sets it itself, because the Pluto's own loop turns the gain up between bursts and clips the next one:
 
@@ -127,7 +152,7 @@ flowchart TD
 
 ### 2. Finding signals
 
-Four searches run on every block, plus one for narrow remotes.
+Several searches run on every block.
 
 **Burst finder.** A spectrogram shows energy over time and frequency, in cells of about 17 us by 58.6 kHz.
 
@@ -153,7 +178,11 @@ OcuSync 4 and 10 MHz Wi-Fi are not in this scan, so they are only found when a b
 
 **DroneID search.** Looks for DJI's DroneID sync signals on their known channels: 2399.5 MHz and every 15 MHz up to 2474.5 MHz. The live channel plan covers all of these except 2399.5 MHz. See [DroneID](#dji-droneid).
 
-**Narrow-signal finder.** Finds signals up to 0.75 MHz wide and 2.5 to 9 ms long, for FrSky remotes that are too narrow for the burst finder.
+**Narrow-signal finder.** Finds signals up to 0.75 MHz wide and 1.2 to 9 ms long, for remotes that are too narrow for the burst finder.
+
+**ExpressLRS search.** Every ExpressLRS channel in view is multiplied by the opposite sweep, whether or not a burst stands out. A LoRa preamble then becomes a dozen equal tones. On generated signals this finds a remote as weak as the noise in its own channel, about 6 to 9 dB weaker than before.
+
+**Analog video search.** A picture signal repeats with every line: 64 us for PAL, 63.556 us for NTSC. The app recovers the FM signal and looks for that repeat. Wireless cameras send the same thing.
 
 ### 3. Symbol timing match
 
@@ -214,10 +243,10 @@ Detection says "this looks like DJI". Decoding reads an actual message. Except f
 
 | Decoder | Covers | Does not cover |
 |---|---|---|
-| DJI DroneID | OcuSync drones | Lightbridge drones (Inspire 2, Phantom 4), Mavic Mini, encrypted payloads of newer O4 drones |
+| DJI DroneID | OcuSync 2 and 3 drones, DJI's Wi-Fi beacon of older drones | Lightbridge drones (Inspire 2, Phantom 4), Mavic Mini, encrypted payloads of newer O4 drones |
 | Wi-Fi MAC | 802.11a/g and 1-2 Mb/s 802.11b, also 5/10 MHz channels | 802.11n/ac/ax data, 5.5/11 Mb/s |
-| Bluetooth | Bluetooth LE advertisements | Everything else |
-| Remote ID | Wi-Fi beacon, Wi-Fi NAN, Bluetooth 4 | Bluetooth 5 Long Range |
+| Bluetooth | Bluetooth LE advertisements, also Long Range | Everything else |
+| Remote ID | Wi-Fi beacon, Wi-Fi NAN, Bluetooth 4, Bluetooth 5 Long Range, the French Wi-Fi beacon | |
 
 Addresses and broadcasts can be faked, and a drone maker's address proves only that such a device is near, not that it is flying.
 
@@ -271,7 +300,7 @@ Flipping twice restores the original: 0110 xor 1101 = 1011, and 1011 xor 1101 = 
 
 **5. Repair errors.** The message is 1408 bits (176 bytes). The drone sends it with two sets of check bits: one made from the message in order, one from the message shuffled by `position = (43 i + 88 i^2) mod 1408`. With a few ending bits that is 4236 bits, repeated about 1.7 times to fill 7200. The repeats are added together. Then two decoders, one for each order, pass their confidence back and forth for up to 6 rounds (a turbo code). Noise that ruins neighbouring bits in one order is spread out in the other.
 
-**6. Check it.** A 24-bit CRC covers all 176 bytes. Random data passes about once in 16.8 million. A second, 16-bit CRC covers the 89 bytes of telemetry. If only that one fails, the data is shown but marked.
+**6. Check it.** A 24-bit CRC covers all 176 bytes. Random data passes about once in 16.8 million. A second, 16-bit CRC covers the 89 bytes of telemetry. If that one fails, no serial number or position is shown.
 
 **7. Read the fields.** Bytes are counted from 0:
 
@@ -282,13 +311,22 @@ Flipping twice restores the original: 0110 xor 1101 = 1011, and 1011 xor 1101 = 
 | 7-22 | Serial number | text |
 | 23-30 | Drone longitude, latitude | / 174533 = degrees |
 | 31-34 | Altitude, height | feet / 3.281 = metres |
-| 35-40 | Speed north, east, up | as sent |
+| 5-6 | State | one bit each: motors on, in the air, GPS valid, ... |
+| 35-40 | Speed north, east, up | cm/s / 100 = m/s |
+| 41-42 | Heading, where the nose points | / 100 = degrees from north |
+| 43-50 | GPS time | ms since 1970 |
 | 51-58 | Pilot latitude, longitude | / 174533 |
 | 59-66 | Home longitude, latitude | / 174533 |
 | 67 | Model | 63 = Mini 2, 66 = Air 2S, ... |
 | 89-90 | 16-bit CRC | |
 
 Angles are stored in radians x 10,000,000, and one degree is 0.0174533 radians. A raw latitude of 3232421 is 18.5204 degrees. One step is about 0.6 m.
+
+The direction of travel is not sent. It is worked out from the north and east speeds, and left out below 0.3 m/s. A drone can fly sideways, so it can differ from the heading.
+
+Checked on a real recording of a Mini 3 (RFUAV): 31.49833, 120.945449, heading 14.9 degrees, height 0 m, with pilot and home position a few metres away, and both checksums right.
+
+**O4 drones** (Mini 4 Pro, Air 3 and newer) encrypt this. Their packets are recognised by the letters `INFP` or `CRYP` and shown as "encrypted", with a 4-byte code that stays the same for a session. The key to the position is itself locked with DJI's public key (SM2), and the matching private key sits inside DJI's own AeroScope hardware ([published format](https://github.com/EdwardBlair/dji-droneid-spec)). So the position can't be read.
 
 #### Wi-Fi: MAC address and network name
 
@@ -303,6 +341,8 @@ Wi-Fi encrypts what a frame carries, but not the addresses on it, so no password
 
 DJI's 5 and 10 MHz Wi-Fi is the same signal played at a quarter or half speed, so the same decoder reads it. Old 1 and 2 Mb/s 802.11b frames have their own decoder, which looks for the 11-chip Barker code.
 
+Wi-Fi spreads its data over the whole channel with spare bits, so a frame can still be read when up to about a third of the channel is outside the view.
+
 **From address to maker.** The first three bytes name the maker: `04:a8:5a` is DJI. Prefixes and network names such as `TELLO-` are in `dronedet/drone_vendors.json`. Drones with an unlisted prefix are not recognised this way.
 
 #### Bluetooth
@@ -313,17 +353,19 @@ DJI's 5 and 10 MHz Wi-Fi is the same signal played at a quarter or half speed, s
 4. The rest is unscrambled with a sequence that depends on the channel, and checked with a 24-bit CRC.
 5. The 6-byte address follows, then the device name (such as `DJI-AIR3S-1A2B`) or Remote ID. Addresses marked random are never matched to a maker.
 
+Bluetooth Long Range sends each bit several times over (125 or 500 kb/s), with an error-correcting code. Newer drones use it for Remote ID.
+
 #### Remote ID
 
-The public standard for drones to identify themselves (ASTM F3411). It arrives in one of three ways:
+The public standard for drones to identify themselves (ASTM F3411). It arrives in one of these ways:
 
 | Carried by | Recognised by |
 |---|---|
 | Wi-Fi beacon | Vendor element FA-0B-BC, type 0D |
 | Wi-Fi NAN | Service ID 88-69-19-9D-92-09 |
-| Bluetooth 4 | Service data FFFA, code 0D |
+| Bluetooth 4 and 5 | Service data FFFA, code 0D |
 
-Messages are 25 bytes each, alone or in a pack: serial number and aircraft type, position with speed and height, description, pilot position, and operator ID. Positions are degrees x 10,000,000. Heights are in steps of 0.5 m, starting from -1000 m. An older DJI beacon element (26-37-12) is read for its serial number only.
+Messages are 25 bytes each, alone or in a pack: serial number and aircraft type, position with speed and height, description, pilot position, and operator ID. Positions are degrees x 10,000,000. Heights are in steps of 0.5 m, starting from -1000 m. DJI's older beacon element (26-37-12) holds the same fields as DroneID and is read in full. France's own beacon (6A-5C-35) is read too.
 
 #### Hobby remotes
 
@@ -335,8 +377,14 @@ Most send bits by shifting frequency. The app recovers the bits and looks for a 
 | FlySky AFHDS 3 (EL18) | 1.3 M | 56-bit header, measured | none known |
 | FrSky D8 | 31 k | `d391` | CRC-16, required |
 | FrSky D16 | 70 k or 77 k | `d391d391` | CRC-16, marked if it fails |
-| FrSky X20R | 125 k | 56-bit header, measured | none known |
+| FrSky ACCESS (X20R) | 125 k | `d391d391` | CRC-16, or header only if it fails |
 | Futaba T14SG, T16IZ, T18SZ | 1.5 M | 96-chip header, measured | none known |
+| Futaba S-FHSS | 128 k | `d391d391` | CRC-16, required |
+| Futaba T-FHSS Air (T10J) | 128 k | `d391`, on its own channel grid | scrambled with the radio's ID. The leftover is the same in every packet and is shown as a radio code |
+| Futaba T-FHSS (surface) | 384 k | `d391` | not used |
+| Graupner HoTT | 250 k | `d391d391` | not used |
+| Walkera DEVO, J6 Pro, Traxxas | 1 M chips | 64-chip start codes | not used |
+| ExpressLRS F500, F1000 | 650 k | 32-bit preamble, channel grid, packets whole milliseconds apart | none, needs several packets that agree |
 | Spektrum DSM2, DSMX | 1 M chips | 64-chip start codes, at most 6 wrong | not used |
 | Hubsan | 100 k | `201041` header | byte sum, required |
 | Toy drones (XN297, V2x2, Syma) | 250 k or 1 M | Chip or model header | required |
@@ -351,7 +399,7 @@ The tracker groups matches of the same kind, so OcuSync video and a FlySky remot
 
 **Radio links.** An alarm needs 2 matches of the same pattern and a total evidence of 5:
 
-- Matches are collected over the last two passes of the channel plan (12 snapshots), or 3 windows in a file. The pattern must also be present now.
+- Matches are collected over the last two passes of the channel plan (12 snapshots, or 24 while a channel gets extra snapshots), or 3 windows in a file. The pattern must also be present now.
 - One burst adds at most 12, so a single odd burst can't raise the alarm.
 - These count as enough alone: a remote's packet with a correct checksum, and one weak-signal hit, which already averages 20 ms.
 
@@ -365,20 +413,21 @@ The tracker groups matches of the same kind, so OcuSync video and a FlySky remot
 
 | Setting | Matches | Evidence | Maker frames | Notes |
 |---|---|---|---|---|
-| Never miss (DJI) | 2 | 5 | 1 | The default. Not measured on the full development set since v2.3.0; v2.0.0 had false alarms in 10 of 43 one-second indoor recordings and 4 of 90 Bluetooth ones |
+| Never miss (DJI) | 2 | 5 | 1 | The default. v3.0.0 alarmed on all 49 DroneDetect recordings, 54 of 55 RFUAV ones, and falsely on 3 of 72 NIST ones |
 | Balanced | 3 | 15 | 3 | Bursts must also be stronger: 8 dB and a match of 0.5. Not measured on the full development set yet |
 | Few false alarms | 4 | 25 | 8 | Two of three windows must agree, like v1. Not measured on the full development set yet |
 
 ### 6. Output
 
-- **Web page**: spectrogram, alarm, the reason for each candidate, and decoded identities.
+- **Window**: see [Run](#run).
+- **`results/drone_positions.csv`**: live only. At most one row a second for each decoded drone, with everything it sent.
 - **`results/live_log.csv`**: one row each time a live alarm starts or clears, with time, evidence and what was heard. `what` is written when the alarm starts, so drones that appear later in the same alarm are missing.
 - **`Captures`**: the raw signal behind an alarm, if saving is on. Up to 100 files per session, 4 MB each.
 - **Accuracy test**: one CSV and one JSON file for each run, in `results`.
 
 ## Speed
 
-The heavy work is in `native/dronecore.cpp`. Ready-built files for Windows and Linux x64 are included; on a Raspberry Pi run `sh native/build.sh`. The Parameters panel says whether the core loaded.
+The heavy work is in `native/dronecore.cpp`. Ready-built files for Windows and Linux x64 are included; on a Raspberry Pi run `sh native/build.sh`. The Parameters panel warns if the core did not load.
 
 Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (misses more), `deep_scan`, `droneid_search` or `dec_wifi`, or lower `dec_max_per_block`.
 
@@ -392,9 +441,13 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 - DJI O4 has only been measured on a Mini 4 Pro. Air 3, Mavic 3 Pro and later O4 drones have not been tested.
 - 30 kHz spacing is also used by 4G/5G in some bands. The nearest 5G band starts at 2496 MHz, above what the app tunes to, but test near a mast.
 - Frequency sweeps (LoRa-like), random FSK and Wi-Fi 6 in generated signals can be taken for OcuSync, Lightbridge or 5 MHz DJI Wi-Fi bursts. This was already so before v2.4.0.
-- DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with: FlySky, Spektrum, FrSky, ExpressLRS and some Futaba radios are recognised, DJI DT7/DR16 is not.
-- Futaba (T14SG, T16IZ, T18SZ), FlySky AFHDS 3 (EL18) and FrSky X20R are recognised by a header measured from RFUAV recordings, with no checksum and no transmitter ID. EL18 and X20R come from one radio each, so another radio of the same type may be missed. FlySky AFHDS 2A and FrSky D16 also match RFUAV recordings; the other remote protocols have only been tested on simulated signals. The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
-- Not recognised: Futaba T10J, ExpressLRS FLRC modes (F500, F1000), 900 MHz links, Graupner HoTT, DJI DT7.
+- DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with. FlySky, Spektrum, FrSky, ExpressLRS and Futaba are recognised, DJI DT7/DR16 is not.
+- Tested on real recordings (RFUAV): FlySky AFHDS 2A and AFHDS 3, FrSky D16 and ACCESS, Futaba FASSTest and T-FHSS Air, ExpressLRS LoRa. FlySky AFHDS 3 and Futaba FASSTest are recognised by a header measured from one to three radios, so another radio of the same type may be missed.
+- Tested on generated signals only: ExpressLRS F500/F1000, analog video, Graupner HoTT, Futaba S-FHSS and T-FHSS surface, Walkera, Spektrum, Hubsan, FrSky D8, toy drones, Bluetooth Long Range, the French beacon.
+- The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
+- Not recognised: DJI DT7/DR16 (DJI has not published how it transmits, and no recording was available), HDZero and Walksnail video (5.8 GHz), 900 MHz links.
+- A drone that sends nothing, flying a stored route or on a fibre-optic cable, can't be found by listening.
+- The Pluto hears each channel only a few percent of the time in a scan. A short transmission can fall between snapshots.
 
 ## Several drones at once
 
@@ -406,4 +459,4 @@ Hobby remote settings: DIY-Multiprotocol-TX-Module, Deviation, TinyHawkFlyskyRx,
 
 FFT: pocketfft (BSD, in `native/`).
 
-DroneID format: Schiller et al., NDSS 2023, and proto17/dji_droneid (MIT). Remote ID format: opendroneid-core-c (Apache-2.0). Code here is an independent implementation.
+DroneID format: Schiller et al., NDSS 2023, and proto17/dji_droneid (MIT). Remote ID format: opendroneid-core-c (Apache-2.0). O4 packet layout: EdwardBlair/dji-droneid-spec. Window: Qt for Python (LGPL) and pyqtgraph (MIT). Code here is an independent implementation.

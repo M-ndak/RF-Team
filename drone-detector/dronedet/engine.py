@@ -5,13 +5,36 @@ from multiprocessing import shared_memory
 import numpy as np
 from scipy import fft as sfft
 from . import detector as D
-from . import droneid, native, rc, wifi6
+from . import ble, droneid, links, native, rc, wifi6
 from .params import Params
 
 BLOCK = 0.1       # s
 CARRY = 1.2e-3    # s, so a burst cut by a block edge is seen whole next time
 KEEP = 30.0       # s of received signal remembered in live mode
 COLS, ROWS = 50, 160
+
+
+BINS = 1024       # frequency steps in the spectrum shown on screen
+
+
+def spectra(x, fs, half, row=5e-3, most=2500):
+    """for the display: [rows, bins] average and peak level in dB, one row per 5 ms, over fc - half to fc + half.
+    0 dB is a full-scale tone. Long blocks at high sample rates are thinned out to `most` transforms."""
+    n = BINS
+    k = len(x) // n
+    rows = max(1, int(round(len(x) / fs / row)))
+    if k < rows:
+        return None
+    pick = np.arange(k) if k <= most else np.linspace(0, k - 1, most).astype(int)
+    w = np.hanning(n).astype(np.float32)
+    P = sfft.fft(x[:k * n].reshape(k, n)[pick] * (w / w.sum()), axis=1)
+    P = np.fft.fftshift(P.real ** 2 + P.imag ** 2, axes=1)
+    e = np.linspace(0, len(pick), rows + 1).astype(int)
+    avg = np.stack([P[a:max(a + 1, b)].mean(0) for a, b in zip(e[:-1], e[1:])])
+    top = np.stack([P[a:max(a + 1, b)].max(0) for a, b in zip(e[:-1], e[1:])])
+    f = np.abs(np.fft.fftshift(np.fft.fftfreq(n, 1 / fs))) <= half + fs / n
+    db = lambda v: (10 * np.log10(v[:, f] + 1e-15)).astype(np.float32)
+    return db(avg), db(top)
 
 
 def picture(raw, skip):
@@ -56,11 +79,32 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     if p.dec_rc:
         def cut(t, d):
             return x[max(0, int((t - 6e-4) * fs)):int((t + d + 6e-4) * fs)]
-        extra = [(t, d, f, 2e5, rc.frsky(cut(t, d), fs, f) or rc.measured(cut(t, d), fs, f, d * 1e6)) for t, d, f in rc.narrow_bursts(x, fs, half) if not outside(t, d)]
+        extra = [(t, d, f, 2e5, rc.frsky(cut(t, d), fs, f) or rc.cc2500(cut(t, d), fs, f, d * 1e6, fc + f) or rc.measured(cut(t, d), fs, f, d * 1e6)) for t, d, f in rc.narrow_bursts(x, fs, half) if not outside(t, d)]
         extra += [(t, d, f, 8e5, rc.read_lora(cut(t, min(d, 9e-3)), fs, f, fc + f)) for t, d, f in rc.chains([b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?")])]
         for t, d, f, bw, r in extra:
             if r:
                 keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": bw, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
+        for b in links.flrc(x, fs, fc, [b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?")]):
+            b["frames"] = [{"type": "RC remote", "frame": "ExpressLRS F500/F1000", "rc": "ExpressLRS F500/F1000", "id": "", "check": False}]
+            D.as_remote(b, p)
+        def extra_remote(t, d, f, bw, name, note, **k):
+            keep.append({**D.as_remote({"t": t, "dur": d, "f": f, "bw": bw, "us": d * 1e6, "snr": 0., "rho": 0., "ctrl": 0., "cv": 0.,
+                                        "frames": [{"type": "RC remote", "frame": name, "rc": name, "id": "", "check": False, "note": note}]}, p), **k})
+        if p.lora_scan:
+            seen = [b for b in keep if b.get("rc") == "ExpressLRS"]
+            for t, d, f, note in links.lora_scan(x, fs, fc, half):
+                if not outside(t, d) and not any(abs(b["f"] - f) < 1.2e6 and b["t"] < t + d and t < b["t"] + b["dur"] for b in seen):
+                    extra_remote(t, d, f, 8e5, "ExpressLRS", note)
+        if p.analog_video:
+            for f, std, m in links.analog_video(x, fs, half):
+                for l in (keep, hits):                          # a PAL line lasts almost as long as one DJI symbol, so pieces of the picture match
+                    l[:] = [b for b in l if not (b.get("fp") and abs(b["f"] - f) < 6e6)]
+                extra_remote(T / 2, 4e-3, f, 9e6, f"Analog video ({std})", f"picture lines, match {m:.2f}", kind="drone_analog", ev=p.evidence_cap)
+    if p.dec_ble:
+        for b in sorted((b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?") and b["bw"] < 2.4e6 and b["dur"] > 7e-4), key=lambda b: -b["snr"])[:p.coded_per_block]:
+            fr = ble.decode_coded(x[max(0, int((b["t"] - 1e-4) * fs)):int((b["t"] + min(b["dur"], .02) + 1e-4) * fs)], fs, b["f"], fc + b["f"])
+            if fr:
+                b.update(kind="bluetooth", frames=fr)
     wide = [b for b in keep if b["bw"] > 5e6 and not b["kind"].startswith("drone")]
     drone = [b for b in keep if b["kind"].startswith("drone")]
     weak = []
@@ -128,6 +172,12 @@ class _Now:
         return self.v
 
 
+def as_burst(f, fc, dwell):
+    """a frame read by another radio of this computer (pcradio.py), in the form of a burst"""
+    return {"t": dwell / 2, "dur": 0., "f": f.pop("freq", fc) - fc, "bw": 0., "us": 0., "snr": 0., "rho": 0., "ctrl": 0., "cv": 0., "ev": 0., "side": True,
+            "kind": "bluetooth" if str(f.get("phy", "")).startswith("BLE") else "wifi", "frames": [f]}
+
+
 def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_stop=lambda: False, pool=None, workers=1, threads=1):
     """returns summary dict; on_block(info) is called after each block when given. Results don't depend on workers."""
     fs, tr = src.fs, D.Tracker(p)
@@ -138,23 +188,34 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
         W, tr.hold, tr.pool = src.dwell, 2 * len(src.plan) if p.hold_n else 0, 2 * len(src.plan)
     elif live:                                        # one decision per pass over the channel plan
         W = max(1, round(W / src.dwell / len(src.plan))) * src.dwell * len(src.plan)
+    base = tr.hold, tr.pool
     if (a1 - a0) / fs < 1.5 * W * p.confirm_m:        # clip too short for the M-of-N rule
         tr.m = 1
     t_run, S = time.time(), {"done": start, "wi": 0, "pend": [], "weak": []}
     jobs = deque()
 
     def finish():
-        i, n, t0, last, mem, fut, fc, iq = jobs.popleft()
+        i, n, t0, last, mem, fut, fc, iq, sp, rx = jobs.popleft()
         try:
             keep, weak, img = fut.result()
         finally:
             if mem:
                 mem.close()
                 mem.unlink()
+        if live:
+            if any(b["kind"].startswith("drone") or any(f.get("remote_id") or f.get("type") == "DJI DroneID" for f in b["frames"]) for b in keep + weak):
+                getattr(src, "notice", lambda f: None)(fc)
+            if p.confirm_m == 1:                      # while a channel gets extra snapshots, one pass over the plan takes twice as long
+                tr.hold, tr.pool = (v * (2 if getattr(src, "focus", None) else 1) for v in base)
+            side = getattr(src, "side", None)
+            keep += [as_burst(f, fc, src.dwell) for f in (side.take() if side else [])]
         for l, dst in ((keep, S["pend"]), (weak, S["weak"])):
             for b in l:
                 b["at"], b["fabs"] = t0 + b["t"], fc + b["f"]
-                tr.add(b, t0, fc)
+                if b.get("side"):
+                    tr.add_id(b["frames"][0], b["at"], b)
+                else:
+                    tr.add(b, t0, fc)
                 dst.append(b)
         S["done"] = done = (i + n) / fs
         neww = []
@@ -167,7 +228,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
         if live:
             tr.trim(done - KEEP)
         if on_block:
-            on_block({"fc": fc, "t0": i / fs, "t1": done, "image": img, "bursts": keep, "weak": weak, "iq": iq, "windows": neww, "tracker": tr,
+            on_block({"fc": fc, "t0": i / fs, "t1": done, "image": img, "spectrum": sp, "rx": rx, "bursts": keep, "weak": weak, "iq": iq, "windows": neww, "tracker": tr,
                       "speed": (done - start) / max(1e-6, time.time() - t_run)})
 
     tail, states, steady = np.zeros(0, np.complex64), {}, not getattr(src, "auto", False)
@@ -181,6 +242,8 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
             fc = src.fc
             fl = D.noise_floor(x, fs, p, src.half, states.setdefault(fc, {}) if steady else None) if len(x) / fs > 2e-3 else None
             a = (nt, last or live, fs, fc, src.half, dict(p), fl, want_image)
+            sp = spectra(x[nt:], fs, src.half) if want_image else None
+            rx = {"gain": getattr(src, "gain", None), "clip": getattr(src, "clip", 0.), "extra": getattr(src, "extra", False)}      # as they were for this snapshot
             mem = None
             if pool and workers > 1:
                 mem = shared_memory.SharedMemory(create=True, size=x.nbytes)
@@ -193,7 +256,7 @@ def run(src, p, start=0.0, stop=None, on_block=None, want_image=False, should_st
                     raise
             else:
                 fut = _Now(detect_block(x, *a, threads))
-            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc, x if live else None))
+            jobs.append((i, len(blk), (i - nt) / fs, last, mem, fut, fc, x if live else None, sp, rx))
             while jobs and (len(jobs) > workers + 1 or not mem or (jobs[0][5].done() if mem else True)):
                 finish()
             if not live:                              # snapshots don't join up, so nothing carries over
