@@ -42,7 +42,7 @@ A desktop app instead of a web page, full DroneID flight data, and the 2.4 GHz g
 NIST: 72 development captures, the same three alarms in both versions. The gain on RFUAV includes what v2.4.0 added.
 
 ### Not tested yet
-- The window on Windows, the three extra radios on real hardware, and the new channel plan on a physical Pluto
+- The three extra radios with real signals, and the new channel plan on a physical Pluto
 - S-FHSS, T-FHSS surface, HoTT, Walkera, F500/F1000, analog video, Bluetooth Long Range and the French beacon on real signals; only generated ones
 
 ## v2.4.2 (2026-12-24)

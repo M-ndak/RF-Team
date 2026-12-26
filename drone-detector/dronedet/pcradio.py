@@ -111,7 +111,7 @@ class WifiCard(Radio):
         h, ver, li = P(), U(), P()
         r = W.WlanOpenHandle(2, None, ctypes.byref(ver), ctypes.byref(h))
         if r:
-            raise RuntimeError(f"no Wi-Fi service (Windows error {r})")
+            raise RuntimeError("the Windows Wi-Fi service is off. This computer may have no Wi-Fi" if r == 1062 else f"no Wi-Fi service (Windows error {r})")
         try:
             r = W.WlanEnumInterfaces(h, None, ctypes.byref(li))
             n = Interfaces.from_address(li.value).n if not r and li.value else 0
@@ -176,8 +176,9 @@ class Bluetooth(Radio):
 
         async def work():
             async with BleakScanner(heard, scanning_mode="passive" if os.name == "nt" else "active"):
-                self.state = "listening"
+                t = time.time()                                   # Windows gives no error when there is no adapter, so silence is the only sign
                 while not self.halt:
+                    self.state = "listening" if self.count else "starting" if time.time() - t < 10 else "nothing heard. Does this computer have Bluetooth, and is it on?"
                     await asyncio.sleep(.2)
         asyncio.run(work())
 

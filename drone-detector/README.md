@@ -54,7 +54,7 @@ The Pluto hears any one channel only a few percent of the time. These fill the g
 | This computer's Bluetooth | Advertisements, with Remote ID in them. Long Range only if the adapter supports it | Tick it |
 | ESP32 on USB | Beacons and Remote ID on one Wi-Fi channel without a break, channel 6 at first | Flash `esp32/wifi_listener`, close the Arduino serial monitor, then pick its port |
 
-Tested so far: the ESP32 sketch compiles, and all three readers pass on made-up data. None has run on real hardware yet.
+Tested so far: the ESP32 sketch compiles, and all three readers pass on made-up data. On one Windows PC without Wi-Fi or Bluetooth they started and said so, but none has received a real frame yet.
 
 Live reception has run on a physical Pluto since 2026-12-24. How often it misses a drone or gives a false alarm live has not been measured.
 

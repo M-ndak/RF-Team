@@ -65,7 +65,7 @@ One 50 ms snapshot takes about 390 ms on one core of the cloud test machine, the
 
 ## Not proven yet
 
-- The window has been tested without a screen on Linux, not on Windows.
+- The window passes its test on one Windows 11 PC (Python 3.14) and on Linux. A person has not worked with it yet.
 - The three extra radios have only been tested on made-up data. The ESP32 sketch compiles for a plain ESP32.
 - The new channel plan and staying on a channel have not run on a physical Pluto.
 - The Wi-Fi 6 fix was built on simulated Wi-Fi 6. LTE band 40 (2300-2400 MHz, used in India) has the same 15 kHz timing as OcuSync and could leak into the lowest channel; not tested.

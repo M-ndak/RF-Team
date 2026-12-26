@@ -174,5 +174,5 @@ if __name__ == "__main__":
     if pool:
         pool[0].shutdown(wait=True)
     check("No errors in the window code", not fails)
-    print("\nAll good" if not bad else f"\n{bad} problem(s)")
+    print("\nAll good" if not bad else f"\n{bad} problem(s)", flush=True)
     os._exit(bool(bad))
