@@ -160,7 +160,10 @@ def _ofdm_one(y, j, clk):
     if s0 is None:
         return None
     w = s0[1] / (s0[1].mean() + 1e-12)
-    sg = viterbi(_demap(s0[0], 1, w)[_deint(48, 1)])[:24]
+    soft = _demap(s0[0], 1, w)[_deint(48, 1)]
+    if (w < .1).sum() >= 4:                           # part of the channel is outside the view: the header is known to end in zeros, so use that
+        soft = np.r_[soft, np.full(16, 4.)]
+    sg = viterbi(soft)[:24]
     if sg[:18].sum() % 2 or sg[4] or sg[18:].any():
         return None
     rate = int("".join(map(str, sg[:4])), 2)
@@ -263,6 +266,24 @@ _SUB = {(0, 0): "assoc req", (0, 1): "assoc resp", (0, 4): "probe req", (0, 5): 
 mac = lambda b: ":".join(f"{x:02x}" for x in b)
 
 
+def parse_elements(p):
+    """network name, channel and any Remote ID or DroneID from the tail of a beacon"""
+    d, i = {}, 0
+    while i + 2 <= len(p):
+        e, n = p[i], p[i + 1]
+        v = p[i + 2:i + 2 + n]
+        if e == 0:
+            d["ssid"] = v.decode("utf8", "replace").strip("\0") or "(hidden)"
+        if e == 3 and n and v:
+            d["channel"] = v[0]
+        if e == 221 and "remote_id" not in d:
+            r = remoteid.from_ie(v)
+            if r:
+                d["remote_id"] = r
+        i += 2 + n
+    return d
+
+
 def parse_mac(p):
     t, st = (p[0] >> 2) & 3, p[0] >> 4
     d = {"frame": _SUB.get((t, st), {0: "mgmt", 1: "control", 2: "data", 3: "ext"}[t]), "rx": mac(p[4:10])}
@@ -272,17 +293,7 @@ def parse_mac(p):
     if t != 1 and len(p) >= 28:
         d["bssid"] = mac(p[16:22])
     if t == 0 and st in (5, 8):
-        i = 36
-        while i + 2 <= len(p) - 4:
-            e, n = p[i], p[i + 1]
-            v = p[i + 2:i + 2 + n]
-            if e == 0:
-                d["ssid"] = v.decode("utf8", "replace").strip("\0") or "(hidden)"
-            if e == 3 and n:
-                d["channel"] = v[0]
-            if e == 221:
-                rid = rid or remoteid.from_ie(v)
-            i += 2 + n
+        d.update(parse_elements(p[36:-4]))
     if t == 0 and st == 13:
         rid = remoteid.from_nan(p[24:-4])
     if rid:

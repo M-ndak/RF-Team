@@ -6,7 +6,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [R, os.path.join(R, "tests")]
 import numpy as np
 import synth as S
-from dronedet import ble, engine, iqio, live, wifi
+from dronedet import ble, detector as D, engine, iqio, live, wifi
 from dronedet.params import Params
 
 bad = 0
@@ -19,8 +19,8 @@ def check(n, ok):
 
 
 class Mem:
-    def __init__(s, x, fs):
-        s.x, s.fs, s.fc, s.half, s.n, s.duration = x, fs, 2437e6, fs / 2, len(x), len(x) / fs
+    def __init__(s, x, fs, fc=2437e6):
+        s.x, s.fs, s.fc, s.half, s.n, s.duration = x, fs, fc, fs / 2, len(x), len(x) / fs
 
     def blocks(s, n, a, b):
         for i in range(a, min(b, s.n), n):
@@ -47,6 +47,47 @@ if __name__ == "__main__":
             b = mk()
             x = S.place(x, S.bt_burst(1250, rng) if b is None else b, 8e6 if b is None else 1.92e6 if want is None else 15.36e6, fs, t, rng.uniform(-12e6, 12e6), .5)
         check(n, engine.run(Mem(x, fs), Params())["alarm"] == (want is None or want))
+    def o4(x, t, f):                                     # 30 kHz OFDM: the 15 kHz burst played twice as fast
+        return S.place(x, S.lte_burst(150, 14, rng), 30.72e6, fs, t, f, .5)
+
+    def chirp(x, t, f):                                  # 1 MHz wide frequency sweeps, like a LoRa telemetry radio
+        k = np.arange(int(1.3e-3 * 8e6)) % int(.63e-3 * 8e6) / 8e6
+        return S.place(x, np.exp(2j * np.pi * np.cumsum(-.5e6 + 1e6 / .63e-3 * k) / 8e6), 8e6, fs, t, f, .7)
+    for n, mk, want in (("DJI O4 style 30 kHz link raises an alarm", o4, True), ("1 MHz frequency sweeps are not taken for DJI O4", chirp, False)):
+        x = S.noise(int(1.0 * fs), .3, 11)
+        for t in np.arange(.002, .99, .012):
+            x = mk(x, t, rng.uniform(-10e6, 10e6))
+        r = engine.run(Mem(x, fs), Params({"dec_rc": 0}))
+        check(n, r["alarm"] == want)
+    x = S.noise(int(1.0 * fs), .1, 12)                    # something from DJI advertising over Bluetooth, no Remote ID
+    for t in np.arange(.01, .99, .1):
+        x = S.place(x, S.ble_adv(bytes([15, 9]) + b"DJI-AIR3S-TEST", addr="e47a2c112233", random=False), 8e6, fs, t, -11e6)
+    keep = D.known_devices
+    for known in (set(), {"e4:7a:2c:11:22:33"}):
+        D.known_devices = lambda: known
+        r = engine.run(Mem(x, fs), Params())
+        seen = any("DJI-AIR3S-TEST e4:7a:2c:11:22:33" in c["label"] for c in r["candidates"])
+        check("DJI Bluetooth name is read; " + ("a device in known_devices.txt raises no alarm" if known else "an unknown one raises an alarm"), seen and r["alarm"] == (not known))
+    D.known_devices = keep
+    for n, rate, want in (("ordinary Wi-Fi is rejected", 20e6, True), ("half-speed 10 MHz Wi-Fi is kept", 10e6, False)):
+        check("10 MHz Wi-Fi check: " + n, D.plain_wifi(S.place(S.noise(int(2e-3 * fs), .1), S.ofdm6(S.beacon()), rate, fs, 2e-4, 0.), fs, 0.) == want)
+    from dronedet import session as app
+    class Broken:                                        # worker processes that run out of memory
+        def submit(s, *a):
+            raise OSError(1455, "The paging file is too small")
+
+        def shutdown(s, **k):
+            pass
+    import tempfile, time
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, "drone_20MSps_2437MHz.cf32")
+        S.noise(2_000_000, .1).astype(np.complex64).tofile(f)
+        app.PLAYER.cores, app.ROOT = lambda n: (Broken(), 2), d
+        e = app.Evaluator()
+        e.start({"ids": [f]})
+        while e.state == "running":
+            time.sleep(.1)
+        check("Accuracy test carries on in one process when the workers fail", e.state == "done" and not e.res[0].get("error") and bool(e.res[0]["windows"]))
     class Quiet(live.LiveSource):                        # a Wi-Fi drone that only announces its name, once per snapshot
         def open(s):
             s.k = 0
@@ -73,19 +114,19 @@ if __name__ == "__main__":
             x = S.noise(n, 1., s.k).astype(np.complex64)
             for i in range(int(n / s.fs / per)):
                 q = fn(s.r)
-                f, a = 2400.4e6 + 1e6 * s.r.integers(8, 74) - fc, int((i * per + 2e-4) * s.fs)
+                f, a = grid[0] + grid[1] * s.r.integers(*grid[2:]) - fc, int((i * per + 2e-4) * s.fs)
                 if abs(f) < 8.8e6 and a + len(q) < n:
                     x[a:a + len(q)] += 10 ** .8 * np.sqrt(2 * bw / s.fs) * q * np.exp(2j * np.pi * f / s.fs * np.arange(len(q)))
             s.k += 1
             return x.astype(np.complex64)
     for name, (fn, ms, bw) in rcsynth.ALL.items():
-        got, per, ids = [], ms / 1e3, set()
+        got, per, ids, grid = [], ms / 1e3, set(), (2407.5e6, 2e6, 0, 31) if name == "Futaba T-FHSS Air" else (2400.4e6, 1e6, 8, 74)
 
         def see(i):
             got.extend(w["alarm"] for w in i["windows"])
             ids.update(q["name"] for q in i["tracker"].decoded()["rc"])
         engine.run(Remote([2429.5e6, 2444.5e6], 20e6, .05), Params(), on_block=see, should_stop=lambda: len(got) >= 6)
-        check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz")})
+        check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz").removesuffix(" (header only)")})
     # Wi-Fi 6 with a 3.2 us guard interval: same timing as DJI's 5 MHz Wi-Fi
     class Wifi6(live.LiveSource):
         def open(s):
@@ -119,7 +160,7 @@ if __name__ == "__main__":
                     x = S.place(x, S.lte_burst(72, 7, rng), 15.36e6, s.fs, t, rng.uniform(-8e6, 8e6), .5)
             return x.astype(np.complex64)
     seen = []
-    engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 70)
+    engine.run(Leaves(live.SCAN, 20e6, .05), Params({"dec_wifi": 0}), on_block=lambda i: seen.extend(w["alarm"] for w in i["windows"]), should_stop=lambda: len(seen) >= 85)
     check("Live scan: alarm starts, then clears after the drone leaves", any(seen[:2]) and all(seen[2:40]) and not any(seen[-10:]))
     # automatic gain next to a strong transmitter, on a stand-in for the Pluto's receiver
     class Radio:
@@ -147,6 +188,10 @@ if __name__ == "__main__":
     check("Auto gain: a strong burst is received again without clipping", u.clip <= live.CLIP_BAD and u.gain < 40)
     u.grab(2460.8e6, n)
     check("Auto gain: each channel keeps its own gain", u.gains[2437e6] < 40 and u.gains[2460.8e6] <= live.AGC_START)
+    u.half = 9.5e6
+    sys.path.insert(0, os.path.join(R, "tests"))
+    import newtest
+    newtest.run(check)
     ids = [f"D/RFUAV/DJI MINI3/DJI MINI3/VTSBW={b}/pack2_{i}-{i + 1}s.iq" for b in (10, 20) for i in range(4)]
     sp = iqio.splits(ids)
     check("RFUAV split: every folder has development and reserved files", [sp[i] for i in ids] == ["dev", "dev", "test", "test"] * 2)

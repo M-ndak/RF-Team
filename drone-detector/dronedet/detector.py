@@ -2,6 +2,7 @@
 import json
 from functools import lru_cache
 import os
+import time
 import numpy as np
 from scipy import fft as sfft, ndimage as ndi
 from . import droneid, wifi, ble, native, rc
@@ -14,13 +15,23 @@ _OUI = {k.lower(): v for k, v in VENDORS["oui"].items()}
 
 def drone_vendor(fr):
     for m in (fr.get("tx") or "", fr.get("rx") or ""):      # an ACK names only the receiver, which still proves it is there
-        if m and not fr.get("random_addr") and _OUI.get(m[:8]):
-            return _OUI[m[:8]]
+        v = _OUI.get(m[:8]) or _OUI.get(m[:10])              # some makers own only a sixteenth of a prefix
+        if v and not fr.get("random_addr"):
+            return v
     s = fr.get("ssid", "").lower()
     for p, v in VENDORS["ssid_prefix"].items():
         if s.startswith(p.lower()):
             return v + " (network name)"
     return None
+
+
+def known_devices():
+    """MAC addresses in known_devices.txt (one per line, # starts a comment): listed, but they raise no alarm by address"""
+    try:
+        with open(os.path.join(os.path.dirname(HERE), "known_devices.txt"), encoding="utf8") as f:
+            return {q.split("#")[0].strip().lower().replace("-", ":") for q in f} - {""}
+    except OSError:
+        return set()
 
 
 # ------------------------------------------------------------------ fingerprint
@@ -40,6 +51,7 @@ def _fold(p, e, T, w):
 
 # name, label, subcarrier spacing, prefix ratio, natural rate (1024 or 64 carriers), narrowest and widest burst
 FPS = [("ocusync", "DJI OcuSync", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
+       ("ocusync4", "DJI OcuSync 4", 30e3, 72 / 1024, 30.72e6, 1.2e6, 22e6),
        ("lightbridge", "DJI Lightbridge", 10937.5, 1 / 8, 11.2e6, 0.8e6, 12e6),
        ("wifi5", "5 MHz Wi-Fi", 78125., 1 / 4, 5e6, 3.0e6, 5.6e6),
        ("wifi10", "10 MHz Wi-Fi", 156250., 1 / 4, 10e6, 7.0e6, 9.8e6),
@@ -50,11 +62,34 @@ FP_LABEL = {f[0]: f[1] for f in FPS} | {"custom": "Custom pattern"}
 
 
 def fingerprints(p, bw=None):
-    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "ocusync2": p.fp_ocusync, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and (bw is None or f[5] <= bw <= f[6])]
+    l = [f for f in FPS if {"ocusync": p.fp_ocusync, "ocusync2": p.fp_ocusync, "ocusync4": p.fp_ocusync4, "lightbridge": p.fp_lightbridge}.get(f[0], p.fp_narrow_wifi) and (bw is None or f[5] <= bw <= f[6])]
     if p.custom_scs_khz > 0:
         k = p.custom_scs_khz * 1e3
         l.append(("custom", "Custom pattern", k, p.custom_cp_ratio, k * 1024 if k < 40e3 else k * 64, 0, 1e9))
     return l
+
+
+def o4_prefix(x, fs, f, bw, t, dur):
+    """True if a 30 kHz match really is a cyclic prefix. A prefix matches at one place in each symbol; frequency sweeps
+    (LoRa) match almost everywhere. Typical match / best match is under 0.3 on real OcuSync 4 bursts and over 0.8 on sweeps."""
+    r = rate_for(bw, 30.72e6)
+    g = int(40e-6 * fs)
+    s = x[max(0, int(t * fs) - g):int((t + dur) * fs) + g][:int(8e-3 * fs)]
+    y = extract(s, fs, f, min(bw * 1.12 + 60e3, r * .98), r).astype(np.complex128)
+    L = int(round(r / 30e3))
+    cp = max(3, int(round(L * 72 / 1024)))
+    w, T = max(3, int(round(cp * .9))), L + cp
+    if len(y) < T + w + 4:
+        return False
+    P = np.abs(y) ** 2
+    c, ce = np.r_[0, np.cumsum(y[L:] * np.conj(y[:-L]))], np.r_[0, np.cumsum((P[L:] + P[:-L]) / 2)]
+    a, b = c[w:] - c[:-w], ce[w:] - ce[:-w]
+    n = -(-len(a) // T) * T
+    A, B = np.zeros(n, complex), np.zeros(n)
+    A[:len(a)], B[:len(b)] = a, b
+    A, B = A.reshape(-1, T).sum(0), B.reshape(-1, T).sum(0)
+    q = np.abs(A) / (B + 1e-3 * B.sum() / T + 1e-12)
+    return bool(np.median(q) < .5 * q.max())
 
 
 def cp_test(y, fs, bw, scs=15e3, ratio=72 / 1024):
@@ -266,8 +301,22 @@ def analyse(x, fs, fc, b, p, budget):
     return classify(x, s, fs, fc, b, p, budget, i0, i1, g)
 
 
+def plain_wifi(s, fs, f):
+    """True if a 10 MHz Wi-Fi match is ordinary Wi-Fi: that repeats after 3.2 us, the half-speed kind after 6.4 us"""
+    y = extract(s, fs, f, 9e6, 20e6)
+    y = y[slice(*refine(y, 20e6))]
+    if len(y) < 256:
+        return False
+    a, b = (abs(np.vdot(y[:-n], y[n:])) for n in (64, 128))
+    return bool(a > b)
+
+
 def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     """name the burst and decode what it carries"""
+    if b.get("fp") == "ocusync4" and not o4_prefix(x, fs, b["f"], b["bw"], b["t"], b["dur"]):
+        b["fp"] = None
+    if b.get("fp") == "wifi10" and p.wifi_reject and plain_wifi(s[:int(8e-3 * fs)], fs, b["f"]):
+        b["fp"] = None
     if b.get("fp"):
         b["kind"] = "drone_wifi" if b["fp"].startswith("wifi") else "drone_control" if b["bw"] < 3e6 else "drone_video"
         if b["fp"] == "ocusync" and p.dec_droneid and 5e6 < b["bw"] < 13e6 and 450 < b["us"] < 800:
@@ -296,11 +345,17 @@ def classify(x, s, fs, fc, b, p, budget, i0, i1, g):
     if b["bw"] > 3.2e6:
         c = b["f"]
         wide = b["bw"] > 11e6
+        lo, hi = c - b["bw"] / 2, c + b["bw"] / 2
+        half = min(fs * .45, 9.5e6) if fs < 21e6 else fs / 2
+        cut = max(-lo, hi) > half - .7e6 and b["bw"] > 5e6 and 2.40e9 < fa < 2.49e9
+        if cut and b["bw"] < 16e6:                     # one side is outside the view: take the centre from the other side
+            c, wide = (lo + 8.4e6 if hi > -lo else hi - 8.4e6), True
+            fa = fc + c
         if wide and 2.40e9 < fa < 2.49e9:              # snap to the Wi-Fi channel grid
             c = 2407e6 + 5e6 * round((fa - 2407e6) / 5e6) - fc
         if wide or b["fill"] > 0.5:
             b["kind"] = "wifi" if wide else "other"
-        if p.dec_wifi and budget[0] > 0 and b["us"] > 24 and abs(c) + (8.5e6 if wide else 0) < fs / 2:
+        if p.dec_wifi and budget[0] > 0 and b["us"] > 24 and abs(c) + (2e6 if wide else 0) < fs / 2:     # Wi-Fi repeats its data over the band, so two thirds of it is enough
             budget[0] -= 1
             b["frames"] = wifi.decode_burst(s[:int(8e-3 * fs)], fs, c, 17e6 if wide else b["bw"])
             if b["frames"]:
@@ -322,8 +377,17 @@ def as_remote(b, p):
 # ------------------------------------------------------------------ tracker
 LABEL = {"drone_control": "Drone control link", "drone_video": "Drone video link", "drone_wifi": "Drone Wi-Fi link",
          "drone_id": "DJI DroneID broadcast", "drone_weak": "Weak drone video link (below noise)",
-         "drone_rc": "Hobby remote control", "rc": "Hobby remote control (alarm off)",
+         "drone_rc": "Hobby remote control", "drone_analog": "FM video transmitter", "rc": "Hobby remote control (alarm off)",
          "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "hopper?": "Unknown narrowband hopper", "other": "Unclassified"}
+
+
+FLIGHT = ("lat", "lon", "altitude_m", "height_m", "heading", "course", "speed_ms", "v_north", "v_east", "v_up", "pitch", "roll", "pilot_lat", "pilot_lon", "home_lat", "home_lon",
+          "gps_time", "state", "operator_id", "description", "ua_type", "encrypted", "session")
+
+
+def flight(e):
+    """everything an identity says about the flight itself"""
+    return {k: e[k] for k in FLIGHT if e.get(k) is not None}
 
 
 class Tracker:
@@ -332,7 +396,9 @@ class Tracker:
     def __init__(self, p):
         self.p, self.c, self.win, self.ids = p, {}, [], {}
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
+        self.known = known_devices()
         self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
+        self.fired = set()                                       # patterns that met the alarm rule at least once
         self.pool, self.seen, self.nw = p.pool_n, [], 0          # matches of the last few windows, per pattern
 
     def _key(self, b):
@@ -377,13 +443,21 @@ class Tracker:
                 key, cls = f"RID {f.get('tx') or rid.get('serial')}", rid["type"]     # Bluetooth sends one field per message
         e = self.ids.setdefault(key, {"class": cls, "n": 0, "first": t, "vendor": ven, "types": {}})
         e["n"] += 1
-        e["last"] = t
+        e["last"], e["wall"] = t, time.time()
         e["snr"] = b.get("snr")
         for k, v in f.items():
             if k not in ("t", "remote_id", "frame", "type") and v not in (None, ""):
                 e[k] = v
         if rid:
             e.update({k: v for k, v in rid.items() if k != "type" and v is not None})
+        now = {**f, **(rid or {})}
+        if "speed_ms" in now and "course" in now and now["course"] is None:
+            e.pop("course", None)                                   # it stopped moving, so the old direction of travel no longer holds
+        if now.get("lat") is not None:
+            tr = e.setdefault("track", [])
+            if not tr or tr[-1][1:3] != (now["lat"], now["lon"]):
+                tr.append((time.time(), now["lat"], now["lon"], now.get("height_m")))
+                del tr[:-2000]
         ty = f.get("frame") or f.get("message") or "telemetry"
         e["types"][ty] = e["types"].get(ty, 0) + 1
 
@@ -395,7 +469,7 @@ class Tracker:
         now_ = {}
         for b in bursts:
             if b["kind"].startswith("drone"):
-                sure = b["kind"] == "drone_id" or any(f.get("check") for f in b["frames"])
+                sure = b["kind"] == "drone_id" or b.get("sync") or any(f.get("check") for f in b["frames"])
                 q = now_.setdefault(b.get("fp") or b.get("rc") or b["kind"], [0, 0.])
                 q[0] += p.alarm_min_bursts if sure else 1
                 q[1] += max(p.alarm_min_score, p.evidence_cap) if sure else min(b["ev"], p.evidence_cap)
@@ -408,13 +482,16 @@ class Tracker:
         score, n = 0., 0
         for k in now_:                                              # only patterns heard in this window can raise the alarm
             a, b_ = sum(q[3] for q in self.seen if q[1] == k), sum(q[2] for q in self.seen if q[1] == k)
+            if b_ >= p.alarm_min_bursts and a >= p.alarm_min_score:
+                self.fired.add(k)
             if (b_ >= p.alarm_min_bursts and a >= p.alarm_min_score, a) > (n >= p.alarm_min_bursts and score >= p.alarm_min_score, score):
                 score, n = a, b_
         idhit = any((f.get("type") == "DJI DroneID" or f.get("remote_id")) for b in bursts for f in b["frames"])
         if idhit:
             self.last_id = t1
         idhit = idhit or t1 - self.last_id <= p.id_hold_ms / 1e3 + 1e-6
-        self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"] if f.get("type") != "DJI DroneID"))
+        self.mac.append(sum(bool(drone_vendor(f)) for b in bursts for f in b["frames"]
+                            if f.get("type") != "DJI DroneID" and (f.get("tx") or f.get("rx")) not in self.known and (p.ble_mac_alarms or not str(f.get("phy", "")).startswith("BLE"))))
         rec = self.mac[-p.confirm_n:]
         machit = sum(rec) >= p.mac_min_frames and sum(v > 0 for v in rec) >= self.m
         hop = 0
@@ -441,8 +518,8 @@ class Tracker:
         macs = {}
         for k, e in list(self.ids.items()):
             if e["class"] == "DroneID":
-                o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"),
-                                     "height": e.get("height_m"), "note": e.get("note") or ("" if e.get("inner_crc_ok") else "position data failed its own check")})
+                o["droneid"].append({"id": e.get("serial") or "", "name": e.get("model") or "", "n": e["n"], "height": e.get("height_m"), **flight(e),
+                                     "note": e.get("note") or ("encrypted, no position can be read" if e.get("encrypted") else "" if e.get("inner_crc_ok") else "position data failed its own check")})
             elif e["class"] == "Remote control":
                 o["rc"].append({"id": ("ID " + e["id"]) if e.get("id") else e["rc"], "name": e["rc"], "n": e["n"], "note": e.get("note") or (f"sent by the {e['side']}" if e.get("side") else "")})
             elif e["class"] in ("Wi-Fi", "BLE"):
@@ -455,7 +532,7 @@ class Tracker:
                 q["name"] = q["name"] or e["vendor"]
                 q["ssid"] = q["ssid"] or e.get("ssid") or ""
             else:
-                o["remoteid"].append({"id": e.get("serial") or k, "name": e["class"], "n": e["n"], "lat": e.get("lat"), "lon": e.get("lon"), "height": e.get("height_m"), "note": e.get("via") or ""})
+                o["remoteid"].append({"id": e.get("serial") or k, "name": e["class"], "n": e["n"], "height": e.get("height_m"), **flight(e), "note": e.get("via") or ""})
         o["mac"] = sorted(macs.values(), key=lambda q: -q["n"])
         return o
 
@@ -504,10 +581,16 @@ class Tracker:
                 continue
             alarmed = any(w["alarm"] for w in self.win)
             if drone:
-                verdict = "DRONE" if alarmed and (c["ev"] >= p.alarm_min_score or (kind == "drone_id" and self.has_id)) else "possible"
+                verdict = "DRONE" if alarmed and ("ocusync" if kind == "drone_weak" else c.get("fp") or c.get("rc") or kind) in self.fired else "possible"
                 why = f"matches the {FP_LABEL.get(c['fp'], 'DJI')} symbol pattern at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
+                if c.get("fp") == "ocusync2":
+                    why = f"contains the exact sync sequence of DJI's OcuSync 2 control link, twice in every burst (timing match {med('rho'):.2f})"
+                if verdict == "possible" and kind != "drone_weak":
+                    why += ". Not enough matches close together for an alarm"
                 if kind == "drone_rc":
                     why = f"contains the fixed bit pattern of {c['rc']}. The remote sends this, so the pilot is likely nearby"
+                if kind == "drone_analog":
+                    why = "steady FM signal that repeats with every picture line. Older FPV drones send this, and so do wireless cameras"
                 if kind == "drone_weak":
                     why = f"steady 15 kHz pattern {med('rho'):.1f}x background, below the noise"
             elif kind == "hopper?":
@@ -525,9 +608,10 @@ class Tracker:
                 continue                                            # already listed as a signal
             if e.get("vendor") or e["class"] not in ("Wi-Fi", "BLE"):
                 strong = e["class"] not in ("Wi-Fi", "BLE")
-                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}", "kind": "id", "strong": True,
-                            "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
+                quiet = k.removeprefix("to ") in self.known or (e["class"] == "BLE" and not p.ble_mac_alarms)
+                out.append({"key": k, "label": f"{e['class']}: {e.get('model') or e.get('vendor') or e.get('serial') or e.get('note') or ''}" + ("" if strong else f" {k.removeprefix('to ')}"), "kind": "id", "strong": True,
+                            "verdict": "DRONE" if (strong and p.id_alarms) or (mac_alarm and not quiet and e["n"] >= p.mac_min_frames) else "possible", "bursts": e["n"], "freqs": [], "nfreq": 0, "snr": e.get("snr") or 0,
                             "rho": 0, "ctrl": 0, "us": 0, "bw": 0, "score": 0, "per_window": 0, "first": e["first"], "last": e["last"],
-                            "why": "decoded identity with valid checksum" if strong else "MAC address or network name belongs to a drone maker" + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
+                            "why": "decoded identity with valid checksum" if strong else ("address belongs to a drone maker, but it is in known_devices.txt or Bluetooth alarms are off, so it does not raise the alarm" if quiet else "MAC address or network name belongs to a drone maker") + ("" if e["n"] >= p.mac_min_frames else " (only a few frames)")})
         o = {"DRONE": 0, "possible": 1, "ruled out": 2}
         return sorted(out, key=lambda q: (o[q["verdict"]], -q["score"], -q["bursts"]))

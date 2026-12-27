@@ -94,9 +94,9 @@ def dsss1(psdu):
     return np.kron(np.array(o, float), np.repeat(wifi.BARK, 2)).astype(complex)
 
 
-def ble_adv(ad, addr="c0ffee112233", ch=38):
+def ble_adv(ad, addr="c0ffee112233", ch=38, random=True):
     """BLE 1M GFSK at 8 MS/s"""
-    p = bytes([0x42, 6 + len(ad)]) + bytes.fromhex(addr)[::-1] + ad
+    p = bytes([0x42 if random else 0x02, 6 + len(ad)]) + bytes.fromhex(addr)[::-1] + ad
     b = np.unpackbits(np.frombuffer(p, np.uint8), bitorder="little")
     b = np.r_[b, ble._crc(b)].astype(np.uint8)
     b = b ^ ble._white(ch, len(b))
@@ -122,14 +122,15 @@ def lte_burst(sc=72, nsym=7, rng=None, zc=False):
 
 
 def mavic2_burst(rng):
-    """Mavic 2 style control burst at 1.92 MS/s: 7 symbols of 133 samples, the 2nd and 7th identical"""
+    """Mavic 2 style control burst at 1.92 MS/s: 7 symbols of 133 samples, the 2nd and 7th its sync sequence"""
+    from dronedet.oc2 import symbol
     def sym():
         X = np.zeros(128, complex)
         X[np.r_[-36:0, 1:37] % 128] = np.exp(2j * np.pi * rng.random(72))
         t = np.fft.ifft(X) * 128 / np.sqrt(72)
         return np.r_[t[-5:], t]
     a = [sym() for _ in range(7)]
-    a[6] = a[1]
+    a[1] = a[6] = symbol()
     return np.concatenate(a)
 
 
@@ -193,3 +194,92 @@ def remote_id_example(fs=30e6, seconds=0.4):
             ad = bytes([30, 0x16, 0xFA, 0xFF, 0x0D, k]) + bytes.fromhex(OFFICIAL[m])
             place(x, ble_adv(ad), 8e6, fs, t + .05 + .01 * j, -11e6, .3)
     return x
+
+
+def flrc_stream(seconds, rng, fs=20e6, fc=2437e6, half=9e6, period=1e-3, snr_amp=1.):
+    """ExpressLRS F1000: a 388 us packet every ms, on a new channel every second packet"""
+    from rcsynth import gfsk
+    x, sync, t = np.zeros(int(seconds * fs), complex), rng.integers(0, 2, 32), .0005
+    while t < seconds - 5e-4:
+        ch = 2400.4e6 + 1e6 * int(rng.integers(0, 80)) - fc
+        for _ in range(2):
+            if abs(ch) < half - .5e6 and t < seconds - 5e-4:
+                place(x, gfsk(np.r_[np.arange(32) % 2 ^ 1, sync, rng.integers(0, 2, 188)], 650e3, 162.5e3, fs, 1.), fs, fs, t, ch + rng.uniform(-2e4, 2e4), snr_amp)
+            t += period
+    return x
+
+
+def analog(seconds, rng, fs=20e6, line=64e-6, dev=3e6):
+    """FM picture signal: sync pulse, then a slowly changing picture line"""
+    n = int(seconds * fs)
+    t = np.arange(n) / fs
+    ph, row = t % line, (t / line).astype(int)
+    tex = np.convolve(rng.standard_normal(400), np.ones(12) / 12, "same")
+    v = np.where(ph < 4.7e-6, -.3, np.where(ph < 10e-6, 0., .35 + .6 * np.interp((ph - 10e-6) / (line - 10e-6), np.linspace(0, 1, 400), tex) + .05 * np.sin(row / 40)))
+    return np.exp(2j * np.pi * np.cumsum(v - .2) * dev / fs)
+
+
+def ble_coded(ad, addr="c0ffee112233", ch=8, s8=True, random=True):
+    """Bluetooth 5 Long Range packet (written from the specification) at 8 MS/s"""
+    p = bytes([7 | (0x40 if random else 0), 0]) + bytes([7 | 0, 1]) + bytes.fromhex(addr)[::-1] + ad
+    p = bytes([p[0], len(p) - 2]) + p[2:]
+    b = np.unpackbits(np.frombuffer(p, np.uint8), bitorder="little")
+    b = np.r_[b, ble._crc(b)].astype(np.uint8)
+    b = np.r_[b ^ ble._white(ch, len(b)), [0, 0, 0]].astype(np.uint8)
+    pre = np.tile([0, 0, 1, 1, 1, 1, 0, 0], 10)
+    head = ble._spread(ble._conv(np.r_[ble._AA, [0, 0] if s8 else [1, 0], [0, 0, 0]].astype(np.uint8)))
+    body = ble._conv(b)
+    f = np.repeat(2. * np.r_[pre, head, ble._spread(body) if s8 else body] - 1, 8)
+    g = np.exp(-0.5 * (np.arange(-12, 13) / 8 / 0.265) ** 2)
+    return np.exp(1j * np.cumsum(np.convolve(f, g / g.sum(), "same")) * 2 * np.pi * 250e3 / 8e6)
+
+
+def droneid_burst(payload):
+    """a whole DroneID broadcast at 15.36 MS/s from 91 or fewer payload bytes: checksum, turbo code, scrambling, QPSK, sync symbols"""
+    from dronedet import droneid as d
+    by_ = payload + bytes(173 - len(payload))
+    by_ += d._crc24a(by_).to_bytes(3, "big")
+    u = np.unpackbits(np.frombuffer(by_, np.uint8)).astype(int)
+    i = np.arange(d.K, dtype=np.int64)
+
+    def rsc(b):
+        s, par = 0, []
+        for v in b:
+            par.append(d._PAR[s, v])
+            s = d._NXT[s, v]
+        xt, zt = [], []
+        for _ in range(3):
+            v = ((s >> 1) & 1) ^ (s & 1)                             # the input that empties the register
+            xt.append(v)
+            zt.append(d._PAR[s, v])
+            s = d._NXT[s, v]
+        return par, xt, zt
+    p1, x1, z1 = rsc(u)
+    p2, x2, z2 = rsc(u[(43 * i + 88 * i * i) % d.K])
+    c = np.r_[u, [x1[0], z1[1], x2[0], z2[1]], p1, [z1[0], x1[2], z2[0], x2[2]], p2, [x1[1], z1[2], x2[1], z2[2]]].astype(int)
+    e = np.resize(c[d._rate_map()], 7200) ^ d.gold()
+    q = ((1 - 2 * e[0::2]) + 1j * (1 - 2 * e[1::2])) / np.sqrt(2)
+    r = np.random.default_rng(3)
+    first = np.exp(2j * np.pi * r.random(600))
+    k, o = 0, []
+    for n in range(9):
+        X = np.zeros(1024, complex)
+        if n in (3, 5):
+            v = d.zc_freq(600 if n == 3 else 147)
+        elif n == 0:
+            v = first
+        else:
+            v, k = q[k * 600:k * 600 + 600], k + 1
+        X[d.BINS % 1024] = v
+        t = np.fft.ifft(X) * 1024 / np.sqrt(600)
+        o += [t[-d.CPS[n]:], t]
+    return np.concatenate(o)
+
+
+def droneid_payload(lat=18.5204, lon=73.8567, alt=600., height=40., vn=5., ve=5., vu=-1., heading=123.4, serial=b"1WNTEST0000001", kind=66, gps=1766600000000):
+    import struct
+    from dronedet import droneid as d
+    g = lambda a: int(round(a * 174533))
+    p = struct.pack("<BBBHH16siihhhhhhQiiiiBB20s", 88, 0x10, 2, 7, 0x7F5, serial, g(lon), g(lat), int(alt), int(round(height * 10)), int(vn * 100), int(ve * 100), int(vu * 100),
+                    int(round((heading if heading <= 180 else heading - 360) * 100)), gps, g(lat - .001), g(lon + .001), g(lon), g(lat - .002), kind, 0, b"")
+    return p + d._crc16(p).to_bytes(2, "little")

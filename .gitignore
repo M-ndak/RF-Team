@@ -2,6 +2,7 @@ __pycache__/
 _to_delete/
 results/
 settings.json
+known_devices.txt
 test_clips/
 
 # recordings are far too large for git

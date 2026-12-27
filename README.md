@@ -2,7 +2,7 @@
 
 2.4 GHz drone detection from raw IQ recordings.
 
-- [drone-detector](drone-detector/README.md): detector, decoders and browser test bench
+- [drone-detector](drone-detector/README.md): detector, decoders and desktop app
 
 The detector also runs live from an ADALM-Pluto SDR.
 

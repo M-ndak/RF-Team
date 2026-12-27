@@ -7,8 +7,8 @@ import time
 import numpy as np
 from .dsp import extract
 
-# centres that together cover 2404-2483 MHz, every 2.4 GHz DroneID channel from 2414.5 up, and Wi-Fi channels 1, 6 and 11
-SCAN = [2413.2e6, 2429.5e6, 2437.0e6, 2444.5e6, 2460.8e6, 2474.5e6]
+# centres that together cover 2401-2484 MHz: every 2.4 GHz DroneID channel, all 13 Wi-Fi channels and all three Bluetooth advertising channels
+SCAN = [2410.6e6, 2429.5e6, 2437.0e6, 2444.5e6, 2460.8e6, 2474.5e6]
 SETTLE = 1.0e-3          # s thrown away after tuning
 # Automatic gain is done here, not by the Pluto. Its own "slow attack" loop turns the gain up in the quiet between
 # bursts, so the next burst clips. Here the gain is fixed during each snapshot and remembered for each channel.
@@ -28,6 +28,11 @@ def agc_step(gain, peak, clipped):
     return gain
 
 
+# A channel where something drone-like was heard gets every second snapshot for a while, so an ID or a second match comes sooner.
+FOCUS_STOPS = 20         # extra snapshots after the last sign, so about 40 snapshots or 8 s in all
+FOCUS_MAX = 2            # channels at once
+
+
 class LiveError(RuntimeError):
     pass
 
@@ -39,9 +44,10 @@ class LiveSource:
     def __init__(self, plan, fs, dwell):
         self.plan, self.fs, self.dwell = [float(f) for f in plan], float(fs), float(dwell)
         self.fc = self.plan[0]
-        self.half = min(self.fs * 0.45, 9.5e6)              # the Pluto's analogue filter is 20 MHz wide
+        self.half = min(self.fs * 0.475, 9.5e6)              # the Pluto's analogue filter is 20 MHz wide
         self.n, self.duration = 1 << 62, 1e9
         self.clip, self.gain, self.air, self.wall = 0.0, None, 0.0, time.time()
+        self.focus, self.side, self.extra = {}, None, False                    # channel -> snapshots left; side: other radios of this computer (pcradio.py)
         self.lo, self.hi = min(self.plan) - self.half, max(self.plan) + self.half
 
     @property
@@ -49,18 +55,43 @@ class LiveSource:
         """share of real time that is actually received"""
         return min(1.0, self.air / max(1e-6, time.time() - self.wall))
 
+    def notice(self, fc):
+        """something drone-like was heard here: come back often"""
+        if len(self.plan) < 3:
+            return
+        f = {**self.focus}
+        f.pop(fc, None)
+        f[fc] = FOCUS_STOPS
+        self.focus = dict(list(f.items())[-FOCUS_MAX:])
+
+    def order(self):
+        """the channel plan, with every second snapshot given to a noticed channel. The full band is still searched, at half the pace"""
+        k = j = 0
+        while True:
+            self.extra = False
+            yield self.plan[k % len(self.plan)]
+            k += 1
+            f = dict(self.focus)
+            if f:
+                fc = list(f)[j % len(f)]
+                j += 1
+                self.focus = {q: v - 1 for q, v in self.focus.items() if v > 1}
+                if fc != self.plan[(k - 1) % len(self.plan)]:
+                    self.extra = True
+                    yield fc
+
     def blocks(self, size=0, start=0, stop=None):
         n = int(self.dwell * self.fs)
-        i, k = 0, 0
+        i, stops = 0, self.order()
         self.open()
         self.wall = time.time()
         try:
             while True:
-                self.fc = self.plan[k % len(self.plan)]
+                self.fc = next(stops)
                 x = self.grab(self.fc, n)
                 self.air += n / self.fs
                 yield i, x
-                i, k = i + n, k + 1
+                i += n
         finally:
             self.close()
 

@@ -2,6 +2,113 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v3.0.1 (2026-12-27)
+
+### Fixed
+- False "DJI OcuSync 2 control" alarms from Wi-Fi and Bluetooth, also on the Parrot Disco. The link must now contain DJI's exact sync sequence, not only the right timing. This was the cause of all 3 false alarms in the development recordings; none of them alarms now, and no drone recording lost an alarm
+- DroneID altitude and height were converted wrongly. Altitude is sent in whole metres and height in tenths of a metre, not in feet
+- The Alarm log tab stayed empty when playing recordings. It now covers them, keeps its list between recordings, and notes drones that join a running alarm
+- The Signals table called a single chance match DRONE. It now says so only if that signal met the alarm rule itself
+
+## v3.0.0 (2026-12-26)
+
+A desktop app instead of a web page, full DroneID flight data, and the 2.4 GHz gaps that could be closed. New detectors were added beside the old ones; no old threshold changed.
+
+### Added
+- Desktop window (Qt). Nothing runs in the browser any more
+- RF spectrum tab: live spectrum and waterfall for the whole band or one channel, with max hold, average, channel markers and detections
+- Decoded IDs tab: position, altitude, height, heading, direction of travel, speeds, climb rate, pilot and home position, GPS time and a map of the path. Positions are logged to `results/drone_positions.csv`
+- Remotes: Futaba T-FHSS Air (T10J), S-FHSS and T-FHSS surface, FrSky ACCESS with ID and checksum, Graupner HoTT, Walkera DEVO family, ExpressLRS F500/F1000
+- Analog PAL and NTSC video
+- Remote ID over Bluetooth Long Range, the French Wi-Fi beacon, and the full fields of DJI's Wi-Fi beacon
+- ExpressLRS is searched for on every channel without needing a visible burst, which finds it 6 to 9 dB weaker
+- Live: a channel where something drone-like was heard gets every second snapshot for about 8 s
+- The computer's own Wi-Fi and Bluetooth and an ESP32 can listen all the time, with or without a Pluto
+- More drone makers' addresses and network names
+
+### Changed
+- Channel plan: the first centre moved from 2413.2 to 2410.6 MHz and each view is 19 MHz wide. It now takes in all three Bluetooth advertising channels
+- While a channel gets extra snapshots, a live alarm is held twice as long
+- `run_app.bat` installs four more packages the first time (Qt, pyqtgraph, pyserial, bleak)
+
+### Fixed
+- DroneID speeds are in m/s. The heading was read but never shown
+- Encrypted O4 DroneID showed made-up serial numbers. It is now labelled encrypted
+- 802.11g/a frames were only read on Wi-Fi channels 1, 6 and 11. All 13 now work
+
+### Removed
+- The web page and its local server
+
+### Whole development recordings with an alarm
+
+| Set | v2.3.1 | v3.0.0 |
+|---|---|---|
+| DroneDetect (drones) | 49 of 49 | 49 of 49 |
+| RFUAV (drones and remotes) | 35 of 55 | 54 of 55 |
+| NIST (no drone) | 3 of 72 | 3 of 72 |
+
+NIST: 72 development captures, the same three alarms in both versions. The gain on RFUAV includes what v2.4.0 added.
+
+### Not tested yet
+- The three extra radios with real signals, and the new channel plan on a physical Pluto
+- S-FHSS, T-FHSS surface, HoTT, Walkera, F500/F1000, analog video, Bluetooth Long Range and the French beacon on real signals; only generated ones
+
+## v2.4.2 (2026-12-24)
+
+### Fixed
+- v2.4.1 was wrong to silence Bluetooth advertisements from drone makers. The device behind those alarms names itself as a DJI Air 3S, so they were correct. They raise the alarm again
+- Ordinary Wi-Fi was sometimes reported as a 10 MHz drone Wi-Fi link. The match is now dropped if the burst repeats after 3.2 us (ordinary) rather than 6.4 us. Seen in a live snapshot
+
+### Added
+- The Bluetooth name of a device is shown, such as DJI-AIR3S-1A2B
+- `known_devices.txt`: your own devices' MAC addresses. They are listed but raise no alarm by address
+
+### Known problem
+- Live snapshots also hold OcuSync matches that could not be confirmed as either a drone or a false alarm
+
+## v2.4.1 (2026-12-24)
+
+### Changed
+- A Bluetooth advertisement from a drone maker's address no longer raises the alarm by itself. It is still listed, with its address. In one live log, 31 of 77 alarms had no radio-link evidence and listed such a device. `ble_mac_alarms` brings the old behaviour back. Remote ID over Bluetooth is unchanged
+- Drone-maker entries show their MAC address
+- At most 4 worker processes by default, each with one maths thread
+
+### Fixed
+- Accuracy test: with too little memory every file failed ("paging file is too small"). It now carries on in one process
+
+### Not tested yet
+- The memory fix on the Windows laptop that showed the error
+- The Bluetooth change on DroneDetect and NIST
+
+## v2.4.0 (2026-12-24)
+
+Newer drones and remotes. New rules were added beside the old ones; no old threshold changed.
+
+### Added
+- DJI OcuSync 4 (30 kHz spacing), with a check that the match is a real cyclic prefix and not a frequency sweep
+- Futaba (T14SG, T16IZ, T18SZ), FlySky AFHDS 3 (EL18) and FrSky X20R, by headers measured from recordings
+
+### Snapshots with a detection, of 24 (RFUAV development files)
+
+| Recording | v2.3.1 | v2.4.0 |
+|---|---|---|
+| DJI Mini 4 Pro | 1 | 24 |
+| FlySky EL18 | 0 | 24 |
+| Futaba T14SG | 9 | 23 |
+| Futaba T16IZ | 0 | 23 |
+| Futaba T18SZ | 0 | 22 |
+| FrSky X20R | 0 | 9 |
+| Futaba T10J | 0 | 0 |
+
+Mini 3, FrSky X14, FlySky FS-i6X and NV14, and Jumper T14 are unchanged.
+
+### Read before trusting this
+- The new rules were built from these same recordings, so the numbers above are optimistic. Reserved files were not opened
+- EL18 and X20R come from one radio each
+- DroneDetect and NIST were not available: run `tools/regress.py` on the computer that has them
+- Not tried live on the Pluto
+- Without the compiled core, the Mavic 2 self test fails, in v2.3.1 too
+
 ## v2.3.1 (2026-12-24)
 
 No detection rule or threshold changed.
