@@ -49,6 +49,27 @@ def run(check):
     r = remoteid.from_ie(remoteid.FR_OUI + b"\1" + fr) or {}
     check("Remote ID: the French beacon", abs(r.get("lat", 0) - 18.52) < 1e-5 and r.get("speed_ms") == 7 and r.get("heading") == 90)
 
+    # numbers read from two DroneDetect flights at about 20 m, as the drone sent them: altitude 20 and 23, height 190 and 202
+    e = droneid.parse(bytes(S.droneid_payload(**{**a, "alt": 23, "height": 20.2}).ljust(176, b"\0")))
+    check("DroneID: altitude is in whole metres, height in tenths", (e.get("altitude_m"), e.get("height_m")) == (23., 20.2))
+
+    # ---- false matches of the OcuSync 2 control link
+    from dronedet import oc2
+    r = np.random.default_rng(8)
+    real = S.mavic2_burst(r)
+    fake = real.copy()
+    fake[133:266] = fake[798:931] = S.mavic2_burst(r)[:133]              # right timing, wrong content
+    f = lambda q: [b for k in range(3) for b in look(S.place(S.noise(1000000, .4, k), q, 1.92e6, FS, .02, 3.5e6)) if b.get("fp") == "ocusync2"]
+    good, bad = f(real), f(fake)
+    check(f"OcuSync 2 control: the real link is found ({len(good)} of 3), a copy with the right timing but no sync sequence is not", len(good) == 3 and not bad)
+    check("OcuSync 2 control: found with a frequency error of 60 kHz", oc2.sync(S.place(S.noise(200000, 2., 1), real, 1.92e6, FS, .003, 3.56e6), FS, .003, 3e6)[0] > .7)
+    from dronedet.detector import Tracker
+    t = Tracker(Params())
+    lone = {"t": .05, "dur": 8e-4, "f": 0., "bw": 1.4e6, "us": 800., "snr": 15., "rho": .97, "ctrl": .6, "ev": 9.1, "kind": "drone_control", "fp": "lightbridge", "frames": []}
+    t.add(lone, 0., 2.43e9)
+    w = t.close_window(0., .2, [lone], [])
+    check("One lone match is listed as possible, not as a drone", not w["alarm"] and t.candidates()[0]["verdict"] == "possible")
+
     # ---- links that are hard to see
     rng = np.random.default_rng(4)
     sent = lambda l, n: any((b.get("rc") or "").startswith(n) for b in l)

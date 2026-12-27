@@ -213,7 +213,8 @@ def telemetry(version, d):
     else:
         return None
     out.update(place(lat, lon, ("lat", "lon")), **motion(*vel, yaw))
-    out.update(sequence=v[0], serial=text(v[2]), model=DEVICE_TYPES.get(kind, f"type {kind}"), altitude_m=round(alt / 3.281, 1), height_m=round(hgt / 3.281, 1),
+    out.update(sequence=v[0], serial=text(v[2]), model=DEVICE_TYPES.get(kind, f"type {kind}"), altitude_m=float(alt), height_m=hgt / 10,     # whole metres, and tenths of a metre
+              
                state=", ".join(n for b, n in STATE if v[1] & b), version=version)
     if "lat" not in out:
         out["note"] = "the drone has no GPS position yet"

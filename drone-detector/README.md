@@ -236,6 +236,7 @@ evidence = -(N - 1) * log10(1 - match^2) - log10(positions tried)
 | Ordinary Wi-Fi taken for 10 MHz Wi-Fi | Dropped if it repeats better after 3.2 us than after 6.4 us |
 | Wi-Fi 6 taken for 5 or 10 MHz Wi-Fi | Same timing, so the carriers are checked: DJI leaves the middle one and both edges empty |
 | Slices of wide Wi-Fi taken for OcuSync 2 control | Dropped if they overlap a wide Wi-Fi burst |
+| Any other chance match with OcuSync 2 control | Every real burst holds the same sync sequence twice, in symbols 2 and 7: Zadoff-Chu, length 73, root 50. It must match at 0.45. Real bursts reach 0.85-0.96, look-alikes 0.31 at most (`dronedet/oc2.py`) |
 
 ### 4. Decoding identities
 
@@ -310,7 +311,8 @@ Flipping twice restores the original: 0110 xor 1101 = 1011, and 1011 xor 1101 = 
 | 3-4 | Sequence number | |
 | 7-22 | Serial number | text |
 | 23-30 | Drone longitude, latitude | / 174533 = degrees |
-| 31-34 | Altitude, height | feet / 3.281 = metres |
+| 31-32 | Altitude | whole metres |
+| 33-34 | Height above take-off | / 10 = metres |
 | 5-6 | State | one bit each: motors on, in the air, GPS valid, ... |
 | 35-40 | Speed north, east, up | cm/s / 100 = m/s |
 | 41-42 | Heading, where the nose points | / 100 = degrees from north |
@@ -323,6 +325,8 @@ Flipping twice restores the original: 0110 xor 1101 = 1011, and 1011 xor 1101 = 
 Angles are stored in radians x 10,000,000, and one degree is 0.0174533 radians. A raw latitude of 3232421 is 18.5204 degrees. One step is about 0.6 m.
 
 The direction of travel is not sent. It is worked out from the north and east speeds, and left out below 0.3 m/s. A drone can fly sideways, so it can differ from the heading.
+
+Published decoders read altitude and height as feet. Recordings disagree: three DroneDetect flights give 20, 26 and 23 as altitude and 193, 226 and 202 as height. Read as above, that is 20 m and 19.3 m, 26 m and 22.6 m, 23 m and 20.2 m, which fits. Read as feet, the drone would be 59 m above a take-off point on the coast while only 6 m above the sea.
 
 Checked on a real recording of a Mini 3 (RFUAV): 31.49833, 120.945449, heading 14.9 degrees, height 0 m, with pilot and home position a few metres away, and both checksums right.
 
@@ -413,7 +417,7 @@ The tracker groups matches of the same kind, so OcuSync video and a FlySky remot
 
 | Setting | Matches | Evidence | Maker frames | Notes |
 |---|---|---|---|---|
-| Never miss (DJI) | 2 | 5 | 1 | The default. v3.0.0 alarmed on all 49 DroneDetect recordings, 54 of 55 RFUAV ones, and falsely on 3 of 72 NIST ones |
+| Never miss (DJI) | 2 | 5 | 1 | The default. v3.0.0 alarmed on all 49 DroneDetect recordings, 54 of 55 RFUAV ones, and falsely on 3 of 72 NIST ones. In v3.0.1 those 3 no longer alarm |
 | Balanced | 3 | 15 | 3 | Bursts must also be stronger: 8 dB and a match of 0.5. Not measured on the full development set yet |
 | Few false alarms | 4 | 25 | 8 | Two of three windows must agree, like v1. Not measured on the full development set yet |
 
@@ -421,7 +425,7 @@ The tracker groups matches of the same kind, so OcuSync video and a FlySky remot
 
 - **Window**: see [Run](#run).
 - **`results/drone_positions.csv`**: live only. At most one row a second for each decoded drone, with everything it sent.
-- **`results/live_log.csv`**: one row each time a live alarm starts or clears, with time, evidence and what was heard. `what` is written when the alarm starts, so drones that appear later in the same alarm are missing.
+- **`results/live_log.csv`**: one row each time a live alarm starts, clears, or another drone or link joins it (`also heard`), with time, evidence and what was heard. The Alarm log tab shows the same, and recordings too.
 - **`Captures`**: the raw signal behind an alarm, if saving is on. Up to 100 files per session, 4 MB each.
 - **Accuracy test**: one CSV and one JSON file for each run, in `results`.
 

@@ -619,7 +619,7 @@ class MonitorTab(W.QWidget):
         self.cand = Table(["Verdict", "What", "Why", "Bursts", "Match", "SNR", "Length", "Width", "Evidence", "Channels (MHz)"], None, 120).fit_heads()
         self.cand.setColumnWidth(1, 260)
         self.cand.horizontalHeader().setStretchLastSection(True)
-        self.log = Table(["Time", "Event", "Evidence", "What"], 3).fit_heads()
+        self.log = Table(["Time", "Source", "At", "Event", "Evidence", "What"], 5).fit_heads()
         lo.addTab(self.cand, "Signals")
         lo.addTab(self.log, "Alarm log")
         sp.addWidget(lo)
@@ -652,7 +652,7 @@ class MonitorTab(W.QWidget):
         self.cand.fill([[(q["verdict"].capitalize() if q["verdict"] != "DRONE" else "DRONE", c.get(q["verdict"], MUT)), q["label"], q["why"], q["bursts"], fmt(q["rho"] or None, 2), fmt(q["snr"] or None, 0, " dB"),
                          fmt(q["us"] or None, 0, " \u00b5s"), fmt(q["bw"] or None, 1, " MHz"), q["score"] or "-", ", ".join(map(str, q["freqs"])) + (f" +{q['nfreq'] - 8}" if q["nfreq"] > 8 else "")] for q in s["candidates"]],
                        [q["key"] for q in s["candidates"]])
-        self.log.fill([[e["time"], ("Alarm", RED) if e["event"] == "alarm" else "Cleared", fmt(e["score"], 0), e["what"]] for e in s.get("events", [])])
+        self.log.fill([[e["time"], e["source"], "-" if e["at"] is None else f"{e['at']:.1f} s", ("Alarm", RED) if e["event"] == "alarm" else ("Also heard", AMB) if e["event"] == "also heard" else "Cleared", fmt(e["score"], 0), e["what"]] for e in s["events"]])
 
 
 # ------------------------------------------------------------------ Decoded IDs

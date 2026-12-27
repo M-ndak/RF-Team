@@ -88,6 +88,7 @@ if __name__ == "__main__":
     check("A recording plays to the end", until(lambda: P.st["state"] == "done" and w.seen >= P.base + len(P.st["blocks"])))
     until(lambda: False, .4)
     check("Monitor: alarm banner, picture, boxes and signal table", "DRONE" in w.bt.text() and w.mon.tl.d.max() > 100 and any(len(v) for v in w.mon.tl.pts.values()) and w.mon.cand.rowCount() > 1)
+    check("Alarm log is filled for a recording too", w.mon.log.rowCount() >= 1 and w.mon.log.item(0, 1).text() == "drone_20MSps_2437MHz.cf32")
     snap("monitor")
     w.tabs.setCurrentWidget(w.spec)
     s = w.spec.store()
@@ -104,7 +105,7 @@ if __name__ == "__main__":
     check("DroneID: position, altitude, height, heading, course and speed match what was sent", bool(e) and abs(e["lat"] - near["lat"]) < 6e-6 and abs(e["lon"] - near["lon"]) < 6e-6 and abs(e["altitude_m"] - 612) < .4
           and abs(e["height_m"] - near["height"]) < .4 and abs(e["heading"] - near["heading"]) < .1 and abs(e["course"] - near["heading"]) < 1 and abs(e["speed_ms"] - 9) < .1)
     v = {q: w.ids.v[q].text() for q in w.ids.v}
-    check("Decoded IDs tab shows them: " + ", ".join(v[q] for q in ("@", "altitude_m", "heading", "speed_ms")), v["@"].startswith("18.52") and v["altitude_m"] == "611.7 m" and "m/s" in v["speed_ms"] and "\u00b0" in v["heading"])
+    check("Decoded IDs tab shows them: " + ", ".join(v[q] for q in ("@", "altitude_m", "heading", "speed_ms")), v["@"].startswith("18.52") and v["altitude_m"] == "612.0 m" and "m/s" in v["speed_ms"] and "\u00b0" in v["heading"])
     check("The flight path is drawn", len(w.ids.map.path.getData()[0]) >= 3)
     p = os.path.join(tmp.name, "pos.csv")
     w.ids.write_csv(p)
@@ -148,7 +149,7 @@ if __name__ == "__main__":
     check("Live: the alarm comes on", until(lambda: w.ban.property("s") == "al", 90))
     check("Live: it stays on suspicious channels", until(lambda: bool((P.st.get("rx") or {}).get("focus")), 60) and until(lambda: "every second snapshot" in w.bs.text(), 10))
     until(lambda: w.seen > 90, 150)
-    check("Live: alarm log is kept", bool(P.st.get("events")) and os.path.exists(os.path.join(tmp.name, "results", "live_log.csv")))
+    check("Live: alarm log is kept", bool(P.events) and P.events[0]["source"] == "Live" and os.path.exists(os.path.join(tmp.name, "results", "live_log.csv")))
     snap("live_monitor")
     w.tabs.setCurrentWidget(w.spec)
     b = w.spec.stores["band"]

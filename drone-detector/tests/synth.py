@@ -122,14 +122,15 @@ def lte_burst(sc=72, nsym=7, rng=None, zc=False):
 
 
 def mavic2_burst(rng):
-    """Mavic 2 style control burst at 1.92 MS/s: 7 symbols of 133 samples, the 2nd and 7th identical"""
+    """Mavic 2 style control burst at 1.92 MS/s: 7 symbols of 133 samples, the 2nd and 7th its sync sequence"""
+    from dronedet.oc2 import symbol
     def sym():
         X = np.zeros(128, complex)
         X[np.r_[-36:0, 1:37] % 128] = np.exp(2j * np.pi * rng.random(72))
         t = np.fft.ifft(X) * 128 / np.sqrt(72)
         return np.r_[t[-5:], t]
     a = [sym() for _ in range(7)]
-    a[6] = a[1]
+    a[1] = a[6] = symbol()
     return np.concatenate(a)
 
 
@@ -279,6 +280,6 @@ def droneid_payload(lat=18.5204, lon=73.8567, alt=600., height=40., vn=5., ve=5.
     import struct
     from dronedet import droneid as d
     g = lambda a: int(round(a * 174533))
-    p = struct.pack("<BBBHH16siihhhhhhQiiiiBB20s", 88, 0x10, 2, 7, 0x7F5, serial, g(lon), g(lat), int(alt * 3.281), int(height * 3.281), int(vn * 100), int(ve * 100), int(vu * 100),
+    p = struct.pack("<BBBHH16siihhhhhhQiiiiBB20s", 88, 0x10, 2, 7, 0x7F5, serial, g(lon), g(lat), int(alt), int(round(height * 10)), int(vn * 100), int(ve * 100), int(vu * 100),
                     int(round((heading if heading <= 180 else heading - 360) * 100)), gps, g(lat - .001), g(lon + .001), g(lon), g(lat - .002), kind, 0, b"")
     return p + d._crc16(p).to_bytes(2, "little")

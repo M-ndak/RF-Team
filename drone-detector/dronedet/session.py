@@ -33,7 +33,7 @@ def clean(o):
 
 class Player:
     def __init__(self):
-        self.lock, self.gen, self.th, self.pool, self.radios, self.folder = threading.Lock(), 0, None, None, None, FOLDER
+        self.lock, self.gen, self.th, self.pool, self.radios, self.folder, self.events = threading.Lock(), 0, None, None, None, FOLDER, []
         self.tr = None
         self.reset()
 
@@ -89,20 +89,31 @@ class Player:
         s = live.PlutoSource(L.get("uri") or "ip:192.168.2.1", plan, fs, dwell, float(L.get("gain") if L.get("gain") is not None else 50), bool(L.get("auto")))
         return s, {"truth": t, "drone": "a drone is flying" if t else "", "set": "live"}
 
-    def log(self, i):
-        """alarm start and end times, kept in results/live_log.csv"""
+    def log(self, i, live):
+        """alarms, for the Alarm log tab. The list stays when the next recording starts. Live ones also go to results/live_log.csv"""
+        new = []
         for w in i["windows"]:
+            c = list(dict.fromkeys(x["label"] for x in i["tracker"].candidates() if x["verdict"] == "DRONE")) if w["alarm"] else []
             if w["alarm"] != self.on:
-                self.on = w["alarm"]
-                c = [x["label"] for x in i["tracker"].candidates() if x["verdict"] == "DRONE"]
-                e = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "event": "alarm" if self.on else "clear", "score": w["score"], "what": "; ".join(dict.fromkeys(c)) if self.on else ""}
-                self.st["events"] = ([e] + self.st.get("events", []))[:50]
-                if not self.st["info"].get("sim"):
-                    os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
-                    f = os.path.join(ROOT, "results", "live_log.csv")
-                    new = not os.path.exists(f)
-                    with open(f, "a", encoding="utf8") as h:
-                        h.write(("time,event,evidence,what\n" if new else "") + f"{e['time']},{e['event']},{e['score']},\"{e['what']}\"\n")
+                self.on, self.heard = w["alarm"], set(c)
+                new.append((w, "alarm" if self.on else "clear", c))
+            elif set(c) - self.heard:                    # another drone or link joins while the alarm is already on
+                new.append((w, "also heard", [x for x in c if x not in self.heard]))
+                self.heard |= set(c)
+        info = self.st["info"]
+        for w, event, c in new:
+            e = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "source": "Live" if live and not info.get("sim") else os.path.basename(str(info.get("id") or "").replace("\\", "/")), "at": None if live else w["t0"],
+                 "event": event, "score": w["score"], "what": "; ".join(c)}
+            self.events = ([e] + self.events)[:500]
+            if live and not info.get("sim"):
+                os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
+                f = os.path.join(ROOT, "results", "live_log.csv")
+                fresh = not os.path.exists(f)
+                with open(f, "a", encoding="utf8", newline="") as h:
+                    k = csv.writer(h)
+                    if fresh:
+                        k.writerow(["time", "event", "evidence", "what"])
+                    k.writerow([e["time"], e["event"], e["score"], e["what"]])
 
     def remember(self, ids, log):
         """identities stay on the screen after the detector has forgotten them. Positions also go to results/drone_positions.csv"""
@@ -154,7 +165,7 @@ class Player:
             if L.get("nopluto") and not src.side:
                 raise ValueError("Without a Pluto, tick at least one of the other radios.")
         self.reset()
-        self.on, self.caps = False, 0
+        self.on, self.caps, self.heard = False, 0, set()
         self.st.update(state="playing", info={"id": q.get("id"), "live": lv, "sim": lv and bool(q["live"].get("sim")), "auto": lv and bool(q["live"].get("auto")), "nopluto": bool(L.get("nopluto")), "scan": len(getattr(src, "plan", [])) > 1, "dwell": getattr(src, "dwell", 0), "lo": getattr(src, "lo", src.fc - src.half), "hi": getattr(src, "hi", src.fc + src.half),
                                               "plan": getattr(src, "plan", [src.fc]), "sweep": getattr(src, "dwell", 0) * len(getattr(src, "plan", [])), "fs": src.fs, "fc": src.fc, "half": src.half, "duration": src.duration, "fmt": src.fmt,
                                               **lab, "expect": iqio.expect(lab.get("drone"), lab.get("set"))})
@@ -173,9 +184,9 @@ class Player:
                 if lv:                                  # keep a long live session small
                     self.st["windows"] = self.st["windows"][-200:]
                     self.st["rx"] = {"coverage": src.coverage, **i["rx"], "fc": i["fc"], "focus": sorted(src.focus), "radios": src.side.status if src.side else []}
-                    self.log(i)
                     if q["live"].get("save"):
                         self.capture(i, src, lab.get("truth"))
+                self.log(i, lv)
                 self.st["candidates"] = i["tracker"].candidates()
                 self.remember(i["tracker"].ids, lv and not L.get("sim"))
                 self.st["ids"], self.tr = dict(i["tracker"].ids), i["tracker"]
@@ -205,7 +216,7 @@ class Player:
     def view(self, since):
         with self.lock:
             s = self.st
-            return {**{k: v for k, v in s.items() if k != "blocks"}, "windows": list(s["windows"]), "known": dict(self.known), "blocks": s["blocks"][max(0, since - self.base):max(0, since - self.base) + 40], "first": max(since, self.base),
+            return {**{k: v for k, v in s.items() if k != "blocks"}, "windows": list(s["windows"]), "known": dict(self.known), "events": list(self.events), "blocks": s["blocks"][max(0, since - self.base):max(0, since - self.base) + 40], "first": max(since, self.base),
                     "total": self.base + len(s["blocks"])}
 
 

@@ -1,6 +1,6 @@
 # Development handover
 
-State at v3.0.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
+State at v3.0.1. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
 
 ## Goal
 
@@ -62,6 +62,8 @@ Whole development recordings, v2.3.1 against v3.0.0 (72 NIST captures, all Drone
 | NIST (no drone) | 3 of 72 | 3 of 72 |
 
 One 50 ms snapshot takes about 390 ms on one core of the cloud test machine, the same as v2.4.2.
+
+v3.0.1 removes the 3 NIST alarms. Checked by rerunning those 3 and every development recording in which the changed rule had played a part (22 more): no drone recording lost a single alarmed window.
 
 ## Not proven yet
 

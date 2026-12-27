@@ -4,7 +4,7 @@ from collections import deque
 from multiprocessing import shared_memory
 import numpy as np
 from scipy import fft as sfft
-from . import detector as D
+from . import detector as D, oc2
 from . import ble, droneid, links, native, rc, wifi6
 from .params import Params
 
@@ -113,6 +113,11 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
             continue                                            # the same burst, already found
         if p.wifi_reject and h["fp"] == "ocusync2" and any(abs(b["f"] - h["f"]) < b["bw"] / 2 + 0.4e6 and b["t"] < h["t"] + h["dur"] and h["t"] < b["t"] + b["dur"] for b in wide):
             continue                                            # a slice of a wide Wi-Fi burst; the real link hops on and is heard elsewhere
+        if h["fp"] == "ocusync2":                               # the timing alone also fits bits of Wi-Fi and Bluetooth, so its sync sequence must be there
+            m, f = oc2.sync(x, fs, h["t"], h["f"])
+            if m < oc2.LEAST:
+                continue
+            h = {**h, "f": f, "sync": m, "ev": max(h["ev"], p.evidence_cap)}
         kind = "drone_wifi" if h["fp"].startswith("wifi") else "drone_control" if h["bw"] < 3e6 else "drone_video"
         b = {**h, "kind": kind, "us": h["dur"] * 1e6, "snr": 10 * np.log10(max(h["rho"], .01) / max(1 - h["rho"], .01)), "cv": 0., "frames": [], "scan": True}
         drone.append(b)

@@ -398,6 +398,7 @@ class Tracker:
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
         self.known = known_devices()
         self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
+        self.fired = set()                                       # patterns that met the alarm rule at least once
         self.pool, self.seen, self.nw = p.pool_n, [], 0          # matches of the last few windows, per pattern
 
     def _key(self, b):
@@ -468,7 +469,7 @@ class Tracker:
         now_ = {}
         for b in bursts:
             if b["kind"].startswith("drone"):
-                sure = b["kind"] == "drone_id" or any(f.get("check") for f in b["frames"])
+                sure = b["kind"] == "drone_id" or b.get("sync") or any(f.get("check") for f in b["frames"])
                 q = now_.setdefault(b.get("fp") or b.get("rc") or b["kind"], [0, 0.])
                 q[0] += p.alarm_min_bursts if sure else 1
                 q[1] += max(p.alarm_min_score, p.evidence_cap) if sure else min(b["ev"], p.evidence_cap)
@@ -481,6 +482,8 @@ class Tracker:
         score, n = 0., 0
         for k in now_:                                              # only patterns heard in this window can raise the alarm
             a, b_ = sum(q[3] for q in self.seen if q[1] == k), sum(q[2] for q in self.seen if q[1] == k)
+            if b_ >= p.alarm_min_bursts and a >= p.alarm_min_score:
+                self.fired.add(k)
             if (b_ >= p.alarm_min_bursts and a >= p.alarm_min_score, a) > (n >= p.alarm_min_bursts and score >= p.alarm_min_score, score):
                 score, n = a, b_
         idhit = any((f.get("type") == "DJI DroneID" or f.get("remote_id")) for b in bursts for f in b["frames"])
@@ -578,8 +581,12 @@ class Tracker:
                 continue
             alarmed = any(w["alarm"] for w in self.win)
             if drone:
-                verdict = "DRONE" if alarmed and (c["ev"] >= p.alarm_min_score or (kind == "drone_id" and self.has_id)) else "possible"
+                verdict = "DRONE" if alarmed and ("ocusync" if kind == "drone_weak" else c.get("fp") or c.get("rc") or kind) in self.fired else "possible"
                 why = f"matches the {FP_LABEL.get(c['fp'], 'DJI')} symbol pattern at {med('rho'):.2f} (wrong-timing check {med('ctrl'):.2f})"
+                if c.get("fp") == "ocusync2":
+                    why = f"contains the exact sync sequence of DJI's OcuSync 2 control link, twice in every burst (timing match {med('rho'):.2f})"
+                if verdict == "possible" and kind != "drone_weak":
+                    why += ". Not enough matches close together for an alarm"
                 if kind == "drone_rc":
                     why = f"contains the fixed bit pattern of {c['rc']}. The remote sends this, so the pilot is likely nearby"
                 if kind == "drone_analog":

@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v3.0.1 (2026-12-27)
+
+### Fixed
+- False "DJI OcuSync 2 control" alarms from Wi-Fi and Bluetooth, also on the Parrot Disco. The link must now contain DJI's exact sync sequence, not only the right timing. This was the cause of all 3 false alarms in the development recordings; none of them alarms now, and no drone recording lost an alarm
+- DroneID altitude and height were converted wrongly. Altitude is sent in whole metres and height in tenths of a metre, not in feet
+- The Alarm log tab stayed empty when playing recordings. It now covers them, keeps its list between recordings, and notes drones that join a running alarm
+- The Signals table called a single chance match DRONE. It now says so only if that signal met the alarm rule itself
+
 ## v3.0.0 (2026-12-26)
 
 A desktop app instead of a web page, full DroneID flight data, and the 2.4 GHz gaps that could be closed. New detectors were added beside the old ones; no old threshold changed.
