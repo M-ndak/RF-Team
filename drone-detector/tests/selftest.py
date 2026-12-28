@@ -126,7 +126,7 @@ if __name__ == "__main__":
             got.extend(w["alarm"] for w in i["windows"])
             ids.update(q["name"] for q in i["tracker"].decoded()["rc"])
         engine.run(Remote([2429.5e6, 2444.5e6], 20e6, .05), Params(), on_block=see, should_stop=lambda: len(got) >= 6)
-        check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz").removesuffix(" (header only)")})
+        check(f"Live: {name} remote is recognised", any(got) and ids == {name.removesuffix(" 50 Hz").removesuffix(" (header only)").removesuffix(" (325 kb/s)")})
     # Wi-Fi 6 with a 3.2 us guard interval: same timing as DJI's 5 MHz Wi-Fi
     class Wifi6(live.LiveSource):
         def open(s):

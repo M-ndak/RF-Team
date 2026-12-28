@@ -1,6 +1,6 @@
 # Development handover
 
-State at v3.0.1. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
+State at v3.1.0. Read this with [CHANGELOG](CHANGELOG.md) and the [drone-detector README](drone-detector/README.md).
 
 ## Goal
 
@@ -26,6 +26,8 @@ Detect drones, DJI first, at 2.4 GHz with an ADALM-Pluto SDR, later on a rover i
 | `dronedet/detector.py` | DJI patterns (`FPS`), burst naming, alarm tracker |
 | `dronedet/engine.py` | Runs blocks through the detector, on several cores |
 | `dronedet/rc.py` | Hobby remotes |
+| `dronedet/zigbee.py` | IEEE 802.15.4 frames: JR, Radiolink, Yuneec remotes |
+| `dronedet/mobile.py` | 5G mast and receiver overload tests |
 | `dronedet/links.py` | ExpressLRS search below the noise, its FLRC modes, analog video |
 | `dronedet/pcradio.py`, `esp32/wifi_listener` | PC Wi-Fi, PC Bluetooth and an ESP32 as extra radios |
 | `dronedet/wifi6.py` | Tells DJI's narrow Wi-Fi from Wi-Fi 6 |

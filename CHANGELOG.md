@@ -2,6 +2,54 @@
 
 Versions follow [semantic versioning](https://semver.org). Each one is a git tag.
 
+## v3.1.0 (2026-12-29)
+
+More remotes, checked on real recordings, and no more mistaking a 5G mast for a drone.
+
+### Added
+- FLRC, the fast mode of the SX1280 radio, is recognised by its fixed marker bits instead of by timing. Covers Skydroid H12 and T10, SIYI FT24, Yunzhuo H12, FlySky AFHDS 3 and ExpressLRS F500/F1000, and shows the transmitter's own 32-bit code
+- IEEE 802.15.4 remotes, read with checksum and ID: JR DMSS, Radiolink AT9S Pro and AT10 II, Yuneec Typhoon H. Home Zigbee is told apart by its channels: it never hops
+- WFLY ET10 and ET16S with ID, SIYI MK15 and MK32, RadioMaster TX16S (38.4 kb/s mode)
+- 5G phone masts share O4's 30 kHz timing. They are now recognised by the 5G sync sequence and dropped, and so are copies made by an overloaded receiver. New setting `mast_reject`
+
+### Fixed
+- Very strong, close narrow signals were thrown out as too wide. This hid nearby FrSky remotes
+- Walkera DEVO remotes were never found: a real one sends its start code differently from what the rule expected
+
+### Changed
+- "DJI OcuSync" is now "OcuSync type (DJI, Autel, Herelink)", because Autel, Herelink and Yunzhuo links have the same timing
+- Alarm rules changed, so saved settings go back to their defaults once
+
+### Looks of 50 ms with a detection, new RFUAV models, on the six scan channels
+
+The new rules were built on these same recordings, so expect less on other units. Most misses are looks at a channel the remote was not using at that moment.
+
+| Model | v3.0.1 | v3.1.0 |
+|---|---|---|
+| SIYI MK32 | 8/36 | 27/36 |
+| SIYI MK15 | 7/36 | 13/36 |
+| SIYI FT24 | 0/36 | 14/36 |
+| SKYDROID H12 | 0/30 | 18/30 |
+| SKYDROID T10 | 0/30 | 12/30 |
+| YUNZHUO H12 | 12/36 | 22/36 |
+| YUNZHUO H16 | 24/36 | 24/36 |
+| YUNZHUO H30 | 24/36 | 26/36 |
+| WFLY ET16S | 2/36 | 35/36 |
+| WFLY ET10 | 0/36 | 35/36 |
+| WFLY WFT09SII | 18/24 | 18/24 |
+| Radiolink AT9S Pro | 3/36 | 25/36 |
+| Radiolink AT10 II | 1/36 | 16/36 |
+| JR PROPO XG14 | 4/36 | 29/36 |
+| JR PROPO XG7 | 3/36 | 20/36 |
+| RadioMaster BOXER | 7/36 | 23/36 |
+| RadioMaster TX16S | 2/36 | 13/36 |
+| JUMPER TProV2 | 6/36 | 27/36 |
+| FRSKY X9DP2019 | 5/36 | 14/36 |
+| DEVENTION DEVO | 0/36 | 24/36 |
+| Herelink Hx4 | 24/36 | 24/36 |
+
+No drone in the older recordings lost a detection. 74 NIST development recordings without a drone: no alarm.
+
 ## v3.0.1 (2026-12-27)
 
 ### Fixed

@@ -4,7 +4,7 @@ from collections import deque
 from multiprocessing import shared_memory
 import numpy as np
 from scipy import fft as sfft
-from . import detector as D, oc2
+from . import detector as D, mobile, oc2, zigbee
 from . import ble, droneid, links, native, rc, wifi6
 from .params import Params
 
@@ -84,6 +84,26 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
         for t, d, f, bw, r in extra:
             if r:
                 keep.append(D.as_remote({"t": t, "dur": d, "f": f, "bw": bw, "us": d * 1e6, "snr": 12., "rho": 0., "ctrl": 0., "cv": 0., "frames": [{"type": "RC remote", "frame": r["rc"], **r}]}, p))
+        for b in sorted((b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?", "wifi") and 1.2e6 < b["bw"] < 5e6 and 250 < b["us"] < 4600), key=lambda b: -b["snr"])[:p.zigbee_per_block]:
+            r = zigbee.decode(x[max(0, int((b["t"] - 1e-4) * fs)):int((b["t"] + b["dur"] + 1e-4) * fs)], fs, b["f"])
+            if not r:
+                continue
+            q, jr = r["payload"], r["payload"][:2] == b"\x41\xcc" and len(r["payload"]) == 59
+            if r["crc_ok"] and (jr or zigbee.off_grid(fc + b["f"])):
+                b["frames"] = [{"type": "RC remote", "frame": "IEEE 802.15.4", "rc": "JR DMSS" if jr else "802.15.4 remote", "id": q[7:10].hex() if jr else q[3:9].hex(), "check": True}]
+                D.as_remote(b, p)
+            elif r["sfd"]:
+                if r["crc_ok"] and len(q) >= 11 and q[1] & 0x0C and q[3:5] != b"\xff\xff":
+                    b["net"] = q[3:5].hex()
+                b.update(kind="other", fp=None, zigbee=True)
+        def set_flrc(b, r):
+            b["frames"] = [{"type": "RC remote", "frame": "FLRC", "id": "" if r["id"] == "aa" * 4 else r["id"],
+                            "rc": "FlySky AFHDS 3" if r["id"] == "aa" * 4 else "ExpressLRS F500/F1000" if r["rate"] == 650e3 else "FLRC remote", "check": False, "note": f"SX1280 radio, {r['rate'] / 1e3:.0f} kb/s"}]
+            D.as_remote(b, p)
+        for b in sorted((b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?") and b["bw"] < 3e6 and 100 < b["us"] < 6000), key=lambda b: -b["snr"])[:p.flrc_per_block]:
+            r = links.flrc_exact(x[max(0, int((b["t"] - 5e-5) * fs)):int((b["t"] + min(b["dur"], 5e-4) + 5e-5) * fs)], fs, b["f"], b["bw"], b["us"])
+            if r:
+                set_flrc(b, r)
         for b in links.flrc(x, fs, fc, [b for b in keep if b["kind"] in ("bluetooth", "other", "hopper?")]):
             b["frames"] = [{"type": "RC remote", "frame": "ExpressLRS F500/F1000", "rc": "ExpressLRS F500/F1000", "id": "", "check": False}]
             D.as_remote(b, p)
@@ -124,6 +144,8 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
         keep.append(b)
     if p.wifi_reject:
         keep = without_wifi6(x, fs, keep)
+    if p.mast_reject:
+        without_masts(x, fs, keep)
     have = [b["t"] for b in keep if any(f.get("type") == "DJI DroneID" for f in b["frames"])]
     for h in (h for h in hits if h["kind"] == 3):
         t = h["t"]
@@ -138,6 +160,16 @@ def detect_block(x, nt, last, fs, fc, half, pd, fl, want_image, threads=1):
     for h in (h for h in hits if h["kind"] == 2):
         weak.append({**h, "kind": "drone_weak", "fp": None, "us": 2e4, "snr": 0., "frames": []})
     return sorted(keep, key=lambda b: b["t"]), weak, img
+
+
+def without_masts(x, fs, keep):
+    """5G phone masts share O4's 30 kHz OFDM. Relabels only bursts that carry the 5G sync sequence or are the receiver's own overload."""
+    c = [b for b in keep if b["kind"].startswith("drone") and str(b.get("fp")).startswith("ocusync")]
+    short = sorted((b for b in c if b["fp"] == "ocusync4" and 100 < b["us"] < 1300), key=lambda b: b["us"])[:3]
+    for b in c:
+        near = abs(b["f"]) < 2.5e6 and b["us"] < 1300 and b["bw"] > 2.5e6
+        if near and mobile.overload(x, fs, b["t"], b["dur"]) > .6 or any(b is q for q in short) and mobile.synced(x, fs, b["t"], b["dur"], b["f"]) > mobile.LEAST:
+            b.update(kind="other", fp=None, ev=0., mast=True)
 
 
 def without_wifi6(x, fs, keep):

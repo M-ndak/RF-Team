@@ -96,6 +96,52 @@ def run(check):
     got = {rc.cc2500(np.r_[np.zeros(4000), rcsynth.tfhss_air(rng, n=n), np.zeros(4000)], FS, 0., 1450, 2407.5e6 + 2e6 * (n - 1))["note"] for n in (2, 9, 30)}
     check("Futaba T-FHSS Air: one radio gives the same code on every channel", len(got) == 1)
 
+    # ---- v3.1: more remotes, and phone masts
+    from dronedet import mobile, zigbee
+    put = lambda q, f, a=3., k=1: S.place(S.noise(1000000, .3, k), q, FS, FS, .01, f, a)
+    frame = b"\x41\x88\x07" + rng.bytes(30)
+    on, off = look(put(rcsynth.oqpsk(frame), 2440e6 - 2437e6)), look(put(rcsynth.oqpsk(frame), 2439e6 - 2437e6))
+    check("802.15.4: ordinary Zigbee is left alone, the same frame off Zigbee's channels is a remote", not any(b["kind"].startswith("drone") for b in on) and sent(off, "802.15.4 remote"))
+    r = zigbee.decode(rcsynth.oqpsk(frame) * np.exp(2j * np.pi * 70e3 / FS * np.arange(len(rcsynth.oqpsk(frame)))), FS, 0.)
+    check("802.15.4: the frame comes back as sent, with a 70 kHz frequency error", r and r["crc_ok"] and r["payload"][:-2] == frame)
+    def nets(fcs):
+        t = Tracker(Params())
+        for i, f in enumerate(fcs):
+            for b in look(put(rcsynth.oqpsk(frame), f - 2437e6)):
+                t.add(b, .05 * i, 2437e6)
+        return [c["label"] for c in t.candidates() if c["strong"]]
+    a, b = nets([2440e6] * 3), nets([2440e6, 2430e6, 2435e6])
+    check("802.15.4: a home network on one channel stays quiet, the same network hopping over channels is a remote", not a and any("hopping remote" in q for q in b))
+    l = [b for b in look(put(rcsynth.flrc(rng), 2.4e6)) if b.get("rc") == "FLRC remote"]
+    check("FLRC: the transmitter's own 32-bit code is read", len(l) >= 1 and l[0]["frames"][0]["id"] == "97fe5366")
+    check("A very strong, close FrSky remote is not thrown out as too wide", sent(look(put(rcsynth.d8(rng), 2.4e6, 300.)), "FrSky D8"))
+    half = np.unpackbits(np.frombuffer(bytes.fromhex("66cd7c50"), np.uint8), bitorder="little")
+    q = rcsynth.gfsk(np.r_[np.tile([1, 1, 0, 0], 16), half, [0, 1, 0, 1], half, rng.integers(0, 2, 64 * 9)], 1e6, 270e3, FS)
+    check("Walkera DEVO: a start code as a real DEVO sends it", sent(look(put(q, 2.4e6)), "Walkera DEVO"))
+    # a 5G mast: four 30 kHz OFDM symbols, the first holding the published sync sequence
+    def ofdm(first=None, syms=8, nc=240):
+        o = []
+        for j in range(syms):
+            F = np.zeros(512, complex)
+            k = np.arange(nc) - nc // 2
+            F[k % 512] = np.exp(.5j * np.pi * rng.integers(0, 4, nc))
+            if j == 0 and first is not None:
+                F[:] = 0
+                F[(np.arange(127) - 63) % 512] = first
+            t = np.fft.ifft(F) * 512 / np.sqrt(nc)
+            o.append(np.r_[t[-36:], t])
+        return np.concatenate(o)
+    seq = np.round(np.fft.fft(mobile.PSS[1]).real / np.abs(np.fft.fft(mobile.PSS[1])).max())[(np.arange(127) - 63) % 256]
+    mast, drone = ofdm(seq, 4), ofdm(None, 4)
+    f = lambda q: mobile.synced(S.place(S.noise(200000, .3, 2), q, 15.36e6, FS, .004, 3e6, 2.), FS, .004, len(q) / 15.36e6, 3.3e6)
+    a, b = f(mast), f(drone)
+    check(f"5G mast: its sync sequence is recognised ({a:.2f}), a drone-like signal has none ({b:.2f})", a > .4 and b < .2)
+    y = S.place(S.noise(200000, .02, 2), ofdm(None, 8), 15.36e6, FS, .004, 0., 1.)
+    e = np.abs(y) ** 2
+    e = (e - e[80000:85000].mean()).astype(complex)
+    d = 8 * 548 / 15.36e6
+    check("Receiver overload: the squared copy of a strong signal is recognised, the signal itself is not", mobile.overload(e, FS, .004, d) > .9 and mobile.overload(y, FS, .004, d) < .3)
+
     # ---- the channel plan
     F, cover = 100e6, {"OFDM": set(), "DSSS": set()}
     for name, sig, rate in (("OFDM", S.ofdm6(S.beacon()), 20e6), ("DSSS", S.dsss1(S.beacon()), 22e6)):

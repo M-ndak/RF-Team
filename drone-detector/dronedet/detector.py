@@ -50,7 +50,7 @@ def _fold(p, e, T, w):
 
 
 # name, label, subcarrier spacing, prefix ratio, natural rate (1024 or 64 carriers), narrowest and widest burst
-FPS = [("ocusync", "DJI OcuSync", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
+FPS = [("ocusync", "OcuSync type (DJI, Autel, Herelink)", 15e3, 72 / 1024, 15.36e6, 0.5e6, 22e6),
        ("ocusync4", "DJI OcuSync 4", 30e3, 72 / 1024, 30.72e6, 1.2e6, 22e6),
        ("lightbridge", "DJI Lightbridge", 10937.5, 1 / 8, 11.2e6, 0.8e6, 12e6),
        ("wifi5", "5 MHz Wi-Fi", 78125., 1 / 4, 5e6, 3.0e6, 5.6e6),
@@ -398,6 +398,7 @@ class Tracker:
         self.hist, self.mac, self.rows, self.last_id = [], [], [], -1e9
         self.known = known_devices()
         self.m, self.since, self.hold = p.confirm_m, 10**9, p.hold_n
+        self.nets = []                                           # (time, network, channel) of recent 802.15.4 frames
         self.fired = set()                                       # patterns that met the alarm rule at least once
         self.pool, self.seen, self.nw = p.pool_n, [], 0          # matches of the last few windows, per pattern
 
@@ -408,7 +409,17 @@ class Tracker:
             return f"hopper {round(b['bw'] / 4e5)} {round(np.log(max(b['us'], 1)) / .12)}"
         return b["kind"] + (" " + (b.get("fp") or b.get("rc")) if b.get("fp") or b.get("rc") else "")
 
+    def hopper(self, b, t, f):
+        """a home Zigbee network stays on one channel. One network number on two channels within 5 s is a hopping remote (Yuneec)"""
+        ch = round((f - 2405e6) / 5e6)
+        self.nets = [n for n in self.nets if t - n[0] < 5.][-200:] + [(t, b["net"], ch)]
+        if any(n == b["net"] and c != ch for _, n, c in self.nets):
+            b["frames"] = [{"type": "RC remote", "frame": "IEEE 802.15.4", "rc": "802.15.4 hopping remote", "id": b["net"], "check": True}]
+            as_remote(b, self.p)
+
     def add(self, b, t0, fc, score=True):
+        if b.get("net") and self.p.dec_rc:
+            self.hopper(b, t0 + b["t"], fc + b["f"])
         k = self._key(b)
         c = self.c.setdefault(k, {"kind": b["kind"], "fp": b.get("fp"), "rc": b.get("rc"), "n": 0, "freqs": {}, "t": [], "on": 0., "seq": [], "cv": [], "papr": [], "kurt": [], "flat": [], "fdev": [], "snr": [], "rho": [], "ctrl": [], "us": [], "bw": [], "ev": 0.,
                                   "first": t0 + b["t"], "last": 0., "peak": 0., "alarm": False})

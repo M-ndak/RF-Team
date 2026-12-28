@@ -40,7 +40,7 @@ No Pluto yet? Choose **Replay the recording as if live**, which has the same tun
 | Save snapshots that alarm | Keeps the raw signal behind each alarm in `Captures`, so a false alarm can be replayed and studied |
 | Really there | Tell the app, and it scores its accuracy live |
 
-USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots, roughly a quarter to a third of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`, and decoded drone positions to `results/drone_positions.csv`. The app only receives; it never transmits.
+USB 2.0 can't carry 20 MS/s continuously, so the Pluto is received in snapshots. The first live captures show about one 50 ms snapshot every 0.6-0.75 s, or 7-8% of the time. Every snapshot gives a decision, and an alarm is held for two passes over the channels. Alarm start and end times go to `results/live_log.csv`, and decoded drone positions to `results/drone_positions.csv`. The app only receives; it never transmits.
 
 **Staying on a channel.** After something drone-like is heard, its channel gets every second snapshot for about 8 s, at most two channels at once. The rest of the band is still searched, at half the pace.
 
@@ -204,8 +204,8 @@ match = | sum of y[n + L] * conj(y[n]) |  /  sum of the power        0 = nothing
 
 | Fingerprint | Spacing | Delay that matches | Prefix | Seen on |
 |---|---|---|---|---|
-| DJI OcuSync | 15 kHz | 66.7 us | 0.0703 (4.7 us) | Air 2S, Mini 2, Mini 3, Mavic Pro, Mavic 2 Pro video |
-| DJI OcuSync 4 | 30 kHz | 33.3 us | 0.0703 (2.3 us) | Mini 4 Pro |
+| OcuSync type | 15 kHz | 66.7 us | 0.0703 (4.7 us) | Air 2, Air 2S, Mini 2, Mini 3, Mini 3 Pro, Mini 5 Pro, Mavic Pro, Mavic 2 Pro video, Mavic 3, Herelink, Yunzhuo H16; Autel EVO Nano control (5.8 GHz recording) |
+| DJI OcuSync 4 | 30 kHz | 33.3 us | 0.0703 (2.3 us) | Mini 4 Pro, Air 3S; Avata 2 (5.8 GHz recording) |
 | DJI OcuSync 2 control | one 69.27 us symbol, repeated | 346.35 us | | Mavic 2 Pro |
 | DJI Lightbridge | 10.9375 kHz | 91.4 us | 1/8 (11.4 us) | Inspire 2 |
 | 5 MHz Wi-Fi | 78.125 kHz | 12.8 us | 1/4 (3.2 us) | Mavic Mini |
@@ -235,6 +235,8 @@ evidence = -(N - 1) * log10(1 - match^2) - log10(positions tried)
 | Frequency sweeps taken for OcuSync 4 | A real prefix matches at one spot in each symbol, a sweep almost everywhere. The typical match must be under half of the best one |
 | Ordinary Wi-Fi taken for 10 MHz Wi-Fi | Dropped if it repeats better after 3.2 us than after 6.4 us |
 | Wi-Fi 6 taken for 5 or 10 MHz Wi-Fi | Same timing, so the carriers are checked: DJI leaves the middle one and both edges empty |
+| 5G masts taken for OcuSync 4 | A mast repeats a published sync sequence every 20 ms. It matches at 0.30-0.48, drones at 0.13 at most (`dronedet/mobile.py`) |
+| Copies of a strong signal inside an overloaded receiver | They are real-valued, a transmitted signal is not |
 | Slices of wide Wi-Fi taken for OcuSync 2 control | Dropped if they overlap a wide Wi-Fi burst |
 | Any other chance match with OcuSync 2 control | Every real burst holds the same sync sequence twice, in symbols 2 and 7: Zadoff-Chu, length 73, root 50. It must match at 0.45. Real bursts reach 0.85-0.96, look-alikes 0.31 at most (`dronedet/oc2.py`) |
 
@@ -378,7 +380,13 @@ Most send bits by shifting frequency. The app recovers the bits and looks for a 
 | Remote | Bits per second | Looked for | Checksum |
 |---|---|---|---|
 | FlySky AFHDS, AFHDS 2A | 500 k | ID `5475c52a`, the same on every radio | CRC-16, if enough of the packet was heard |
-| FlySky AFHDS 3 (EL18) | 1.3 M | 56-bit header, measured | none known |
+| FlySky AFHDS 3 (EL18) | 1.3 M | FLRC marker (below) with sync word `aaaaaaaa` | not used |
+| Skydroid H12 and T10, SIYI FT24, Yunzhuo H12 | 1.3 M or 325 k | FLRC: 21 fixed bits `001000011111011100010` after the preamble. The next 32 bits are the transmitter's own code | not used |
+| JR DMSS, Radiolink AT9S/AT10 II | 250 k | IEEE 802.15.4 frame away from Zigbee's channels | CRC-16, required |
+| Yuneec Typhoon H | 250 k | IEEE 802.15.4, one network number on two channels within 5 s | CRC-16, required |
+| WFLY ET10, ET16S | 500 k | 32-bit ID, whose last byte is sent again in the packet | rule not known |
+| SIYI MK15, MK32 | 1 M | 70-bit header, measured | none known |
+| RadioMaster TX16S (one mode) | 38.4 k | 40-bit header, measured on one radio | none known |
 | FrSky D8 | 31 k | `d391` | CRC-16, required |
 | FrSky D16 | 70 k or 77 k | `d391d391` | CRC-16, marked if it fails |
 | FrSky ACCESS (X20R) | 125 k | `d391d391` | CRC-16, or header only if it fails |
@@ -387,8 +395,8 @@ Most send bits by shifting frequency. The app recovers the bits and looks for a 
 | Futaba T-FHSS Air (T10J) | 128 k | `d391`, on its own channel grid | scrambled with the radio's ID. The leftover is the same in every packet and is shown as a radio code |
 | Futaba T-FHSS (surface) | 384 k | `d391` | not used |
 | Graupner HoTT | 250 k | `d391d391` | not used |
-| Walkera DEVO, J6 Pro, Traxxas | 1 M chips | 64-chip start codes | not used |
-| ExpressLRS F500, F1000 | 650 k | 32-bit preamble, channel grid, packets whole milliseconds apart | none, needs several packets that agree |
+| Walkera DEVO, WFLY WFT09SII, J6 Pro, Traxxas | 1 M chips | 64-chip start codes | not used |
+| ExpressLRS F500, F1000 | 650 k | FLRC marker, or several packets that agree in channel grid and timing | not used |
 | Spektrum DSM2, DSMX | 1 M chips | 64-chip start codes, at most 6 wrong | not used |
 | Hubsan | 100 k | `201041` header | byte sum, required |
 | Toy drones (XN297, V2x2, Syma) | 250 k or 1 M | Chip or model header | required |
@@ -442,13 +450,14 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 - Zero false alarms in a short test does not mean zero forever. The Accuracy tab shows the highest rate the data still allows.
 - DroneID serials and pilot positions are personal data. Monitor only drones you have permission to.
 
-- DJI O4 has only been measured on a Mini 4 Pro. Air 3, Mavic 3 Pro and later O4 drones have not been tested.
-- 30 kHz spacing is also used by 4G/5G in some bands. The nearest 5G band starts at 2496 MHz, above what the app tunes to, but test near a mast.
+- Newer DJI drones at 2.4 GHz were checked on one 0.12 s recording each (Mini 5 Pro, Air 3S, Mavic 3, Mini 4 Pro, Mini 3 Pro, Air 2): 11 or 12 of 12 looks. Avata 2, Mavic 3 Pro and Autel EVO Nano only on 5.8 GHz recordings moved to 2.4 GHz by software.
+- The 5G filter was tested on one real outdoor recording. On the channels where the mast itself or the receiver's own overload copy sat, nothing was left. It does not cover 4G.
 - Frequency sweeps (LoRa-like), random FSK and Wi-Fi 6 in generated signals can be taken for OcuSync, Lightbridge or 5 MHz DJI Wi-Fi bursts. This was already so before v2.4.0.
 - DJI Naza is a flight controller, not a radio. What can be detected is the remote it is flown with. FlySky, Spektrum, FrSky, ExpressLRS and Futaba are recognised, DJI DT7/DR16 is not.
-- Tested on real recordings (RFUAV): FlySky AFHDS 2A and AFHDS 3, FrSky D16 and ACCESS, Futaba FASSTest and T-FHSS Air, ExpressLRS LoRa. FlySky AFHDS 3 and Futaba FASSTest are recognised by a header measured from one to three radios, so another radio of the same type may be missed.
-- Tested on generated signals only: ExpressLRS F500/F1000, analog video, Graupner HoTT, Futaba S-FHSS and T-FHSS surface, Walkera, Spektrum, Hubsan, FrSky D8, toy drones, Bluetooth Long Range, the French beacon.
+- Tested on real recordings: FlySky AFHDS 2A and AFHDS 3, FrSky D8, D16 and ACCESS, Futaba FASSTest and T-FHSS Air, ExpressLRS LoRa, FLRC at 1300 and 325 kb/s, JR, Radiolink, WFLY, SIYI, Walkera DEVO, Yuneec Typhoon H, and analog NTSC video (one 5.8 GHz recording from PySDR, found down to about 10 dB). FlySky AFHDS 3 and Futaba FASSTest are recognised by a header measured from one to three radios, so another radio of the same type may be missed.
+- Tested on generated signals only: ExpressLRS F500/F1000 (650 kb/s; its marker was checked at 1300 and 325), analog PAL video, Graupner HoTT, Futaba S-FHSS and T-FHSS surface, Spektrum (its radio chip was checked on a real WFLY WFT09SII, its own code table was not), Hubsan, toy drones, Bluetooth Long Range, the French beacon.
 - The same remotes also fly model planes and drive cars, and mostly it is the pilot's remote that is heard, not the aircraft.
+- No recording was available of Skydio, FIMI or Graupner. Parrot Mambo was not detected in the one recording tried.
 - Not recognised: DJI DT7/DR16 (DJI has not published how it transmits, and no recording was available), HDZero and Walksnail video (5.8 GHz), 900 MHz links.
 - A drone that sends nothing, flying a stored route or on a fibre-optic cable, can't be found by listening.
 - The Pluto hears each channel only a few percent of the time in a scan. A short transmission can fall between snapshots.
@@ -458,6 +467,8 @@ Work is spread over CPU cores (set on the left). To go faster, turn off `scan` (
 Each type is detected separately, so different models show up as separate entries. Two drones of the same model share one entry unless a DroneID, MAC address or transmitter ID tells them apart. A very strong nearby drone can hide a weak one.
 
 ## Credits
+
+Recordings: RFUAV, DroneDetect, NIST, DRFF-R2 (Science Data Bank, doi 10.57760/sciencedb.36815, CC BY 4.0), Tampere University (Zenodo 4264467), PySDR.
 
 Hobby remote settings: DIY-Multiprotocol-TX-Module, Deviation, TinyHawkFlyskyRx, ExpressLRS (facts about the signals, no code copied).
 

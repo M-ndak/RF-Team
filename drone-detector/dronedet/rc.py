@@ -161,6 +161,10 @@ DFB1C04962DFC149 97E514727F1A1472 82C790362103FF17 E2F8CC913C37CC91 AD39A20F9BC5
 B631AE465ACCAE46 9E82DC3CA178DC3C 6F651874B98E1974 62DFC149DFB1C049""".split()
 _NS = len(_SOP)
 _SOP += _DEVO
+# A real Walkera DEVO (RFUAV) sends something else: one half of a code, 0101, the same half again
+_half = {h[i:i + 8]: None for h in _DEVO for i in (0, 8)}
+_REAL = ["".join(f"{v:08b}"[::-1] for v in bytes.fromhex(h)) for h in _half]
+_SOP += [bytes(int((w + "0101" + w)[i:i + 8][::-1], 2) for i in range(0, 64, 8)).hex() for w in _REAL]
 _SB = np.array([np.unpackbits(np.frombuffer(bytes.fromhex(h), np.uint8), bitorder="little") for h in _SOP])
 _SOPT = np.concatenate([_SB, np.array([np.unpackbits(np.frombuffer(bytes.fromhex(h), np.uint8)) for h in _SOP])]) * 2. - 1
 
@@ -335,8 +339,11 @@ def cc2500(x, fs, f, us, fabs):
 MEASURED = [
     # 96 chips, the same on a T14SG, T16IZ and T18SZ, so it belongs to the protocol
     ("Futaba", 1.5e6, "010010111100010010000111011011110001001000011101101111000100100001110110111100010010000111011011", (1100, 1900), 6),
+    # 70 bits, the same on an MK32 and an MK15, which are sold separately
+    ("SIYI MK15/MK32", 1e6, "1101010110011011011101111110001101100101100101001110110110001101010100", (300, 1800), 4),
     # one radio each: part of the header may be that radio's own ID. The FrSky one is ACCESS with its sync word cut short
-    ("FlySky AFHDS 3 (EL18)", 1.3e6, "10101010101010010000111110111000101010101010101010101010", (300, 700), 2),
+    ("FlySky AFHDS 3", 1.3e6, "10101010101010010000111110111000101010101010101010101010", (300, 700), 2),
+    ("RadioMaster TX16S (38.4 kb/s)", 38.4e3, "0101010111100110110101011110011011101111", (8000, 10500), 1),
     ("FrSky ACCESS", 125e3, "01010101011010011100100011101001110010001001000010011111", (2300, 3600), 2),
 ]
 
@@ -346,10 +353,30 @@ def measured(x, fs, f, us):
     for name, rate, h, (lo, hi), errs in MEASURED:
         if not lo <= us <= hi:
             continue
-        y = extract(x, fs, f, min(max(rate * 1.4, .4e6), 2.4e6), rate * 4)
+        y = extract(x, fs, f, min(max(rate * 1.4, .4e6), 2.4e6, rate * 3.6), rate * 4)
         pat = np.array([int(c) for c in h], np.uint8)
         if find(demod(y, 4, 3), 4, pat, .8, errs, both=True):
             return {"rc": name, "id": "", "check": False}
+    return None
+
+
+_ALT16 = np.array([1, 0] * 8, np.uint8)
+
+
+def wfly(x, fs, f, us):
+    """WFLY ET series (A7105 type chip, 500 kb/s, one 0.76 ms packet each 3.6 ms). After a 1010 preamble comes the radio's own 32-bit ID,
+    whose first four bits are 0; the last ID byte is sent again as the packet's fourth byte. The checksum rule is not known."""
+    if not 700 <= us <= 830:
+        return None
+    d = demod(extract(x, fs, f, .8e6, 4e6), 8, 6)
+    for b in find(d[:int(5e-4 * 4e6)], 8, _ALT16, .85, 0, both=True):
+        e = np.flatnonzero(b[1:] == b[:-1])
+        if not len(e) or e[0] < 13:
+            continue
+        q = b[e[0] + 1:e[0] + 65]                                  # the ID starts with zeros, so it begins right after the last change
+        q = pack(q ^ q[0]) if len(q) == 64 else b""
+        if q and q[0] < 16 and q[3] == q[7] and any(q[1:4]) and len(set(q)) > 4:
+            return {"rc": "WFLY", "id": q[:4].hex(), "check": False}
     return None
 
 
@@ -372,7 +399,7 @@ def decode_burst(x, fs, f, bw, us, fabs):
         if r is None and us > 1200:
             r = hubsan(demod(y, 40), 40)
     if r is None:
-        r = cc2500(x, fs, f, us, fabs) or measured(x, fs, f, us)
+        r = cc2500(x, fs, f, us, fabs) or measured(x, fs, f, us) or (wfly(x, fs, f, us) if bw < 1.2e6 else None)
     if r is None and .5e6 < bw < 1.4e6 and us > 350:
         r = read_lora(x, fs, f, fabs)
     return [{"type": "RC remote", "frame": r["rc"], **r}] if r else []
@@ -391,12 +418,18 @@ def narrow_bursts(x, fs, half, snr_db=8.):
     fl = np.maximum(np.percentile(P, 25, axis=0), np.percentile(P, 10))
     f = (np.arange(n) - n // 2) * fs / n
     M = (P > fl * 10 ** (snr_db / 10)) & (np.abs(f) < half) & (np.abs(f) > 3 * fs / n)
-    lab, c = ndi.label(M)
+    # The skirts of a strong signal also rise above the noise and make it look wide. So look a second time with everything
+    # more than 15 dB below the strongest point within 1.5 MHz left out.
+    top = ndi.maximum_filter1d(P, 2 * int(1.5e6 / fs * n) + 1, axis=1)
     T, out = k * n / fs, []
-    for i, s in enumerate(ndi.find_objects(lab)):
-        h, w = s[0].stop - s[0].start, (s[1].stop - s[1].start) * fs / n
-        if 1.2e-3 <= h * T <= 9e-3 and w <= .75e6:
-            q = P[s].sum(0)
-            q = q * (q > .1 * q.max())
-            out.append((s[0].start * T, h * T, float((q * f[s[1]]).sum() / q.sum())))
+    for A in (M, M & (P > top * .0316)):
+        lab, c = ndi.label(A)
+        for s in ndi.find_objects(lab):
+            h, w = s[0].stop - s[0].start, (s[1].stop - s[1].start) * fs / n
+            if 1.2e-3 <= h * T <= 1.05e-2 and w <= .75e6:
+                q = P[s].sum(0)
+                q = q * (q > .1 * q.max())
+                b = (s[0].start * T, h * T, float((q * f[s[1]]).sum() / q.sum()))
+                if not any(abs(b[2] - o[2]) < 2e5 and b[0] < o[0] + o[1] and o[0] < b[0] + b[1] for o in out):
+                    out.append(b)
     return sorted(out, key=lambda q: -q[1])[:100]

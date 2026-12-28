@@ -110,12 +110,57 @@ def _measured(rng, name, header, rate, dev, total, lead, fs):
     return gfsk(np.r_[lead, h, rng.integers(0, 2, total - len(lead) - len(h))], rate, dev, fs)
 
 
+def _h(name):
+    return next(m[2] for m in MEASURED if m[0] == name)
+
+
+def siyi_mk(rng, fs=20e6):
+    return _measured(rng, "SIYI", _h("SIYI MK15/MK32"), 1e6, 250e3, 404, np.tile([1, 0], 6).astype(np.uint8), fs)
+
+
+def tx16s(rng, fs=20e6):
+    return _measured(rng, "TX16S", _h("RadioMaster TX16S (38.4 kb/s)"), 38.4e3, 40e3, 356, np.tile([0, 1], 10).astype(np.uint8), fs)
+
+
+def flrc(rng, fs=20e6, rate=1300e3, n=390):
+    """SX1280 packet: preamble, the fixed 21 bits, a 32-bit sync word, data"""
+    m = np.array([int(c) for c in "001000011111011100010"], np.uint8)
+    return gfsk(np.r_[np.arange(32) % 2, m, by("97fe5366"), rng.integers(0, 2, n - 85)].astype(np.uint8), rate, rate / 4, fs, 1.)
+
+
+def flrc_slow(rng, fs=20e6):
+    return flrc(rng, fs, 325e3, 512)
+
+
+def wfly(rng, fs=20e6):
+    """ID first, then a 32-byte packet whose fourth byte repeats the ID's last"""
+    p = bytes.fromhex("00127380") + rng.bytes(3) + b"\x80" + rng.bytes(34)
+    return gfsk(np.r_[np.arange(40) % 2 ^ 1, by(p)].astype(np.uint8), 5e5, 190e3, fs, .7)
+
+
+def oqpsk(payload, fs=20e6):
+    """IEEE 802.15.4 frame (Zigbee's format) with its checksum"""
+    from dronedet import zigbee
+    from scipy.signal import resample_poly
+    b = bytes(4) + b"\xa7" + bytes([len(payload) + 2]) + payload + zigbee.crc(payload).to_bytes(2, "little")
+    c = zigbee._C0
+    ch = np.concatenate([np.roll(c, 4 * (k % 8)) ^ (np.tile([0, 1], 16) if k > 7 else 0) for v in b for k in (v & 15, v >> 4)])
+    y, h = np.zeros(4 * len(ch) + 8, complex), np.sin(np.pi * np.arange(8) / 8)
+    for i, v in enumerate(2 * ch - 1):
+        y[4 * i:4 * i + 8] += v * h * (1 if i % 2 == 0 else 1j)
+    return resample_poly(y, 5, 2)
+
+
+def jr(rng, fs=20e6):
+    return oqpsk(b"\x41\xcc" + bytes(5) + bytes.fromhex("d48006") + rng.bytes(47))
+
+
 def futaba(rng, fs=20e6):
-    return _measured(rng, "Futaba", MEASURED[0][2], 1.5e6, 500e3, 2130, np.ones(23, np.uint8), fs)
+    return _measured(rng, "Futaba", _h("Futaba"), 1.5e6, 500e3, 2130, np.ones(23, np.uint8), fs)
 
 
 def el18(rng, fs=20e6):
-    return _measured(rng, "EL18", MEASURED[1][2], 1.3e6, 375e3, 580, np.tile([1, 0], 16).astype(np.uint8), fs)
+    return _measured(rng, "EL18", _h("FlySky AFHDS 3"), 1.3e6, 375e3, 580, np.tile([1, 0], 16).astype(np.uint8), fs)
 
 
 def _cc(p, rate, dev, fs):
@@ -159,10 +204,11 @@ def devo(rng, fs=20e6):
 
 
 def x20r(rng, fs=20e6):
-    return _measured(rng, "X20R", MEASURED[2][2], 125e3, 75e3, 356, np.r_[1, 1, 1, 1, np.tile([0, 1], 12)].astype(np.uint8), fs)
+    return _measured(rng, "X20R", _h("FrSky ACCESS"), 125e3, 75e3, 356, np.r_[1, 1, 1, 1, np.tile([0, 1], 12)].astype(np.uint8), fs)
 
 
 NEW = {"FrSky ACCESS": (access, 7., .3e6), "Futaba S-FHSS": (sfhss, 6.8, .2e6), "Futaba T-FHSS Air": (tfhss_air, 15., .2e6), "Futaba T-FHSS (surface)": (tfhss_car, 3., .6e6),
-       "Graupner HoTT": (hott, 10., .4e6), "Walkera DEVO family": (devo, 2.4, 1.4e6)}
-ALL = {**NEW, "Futaba": (futaba, 3., 1.5e6), "FlySky AFHDS 3 (EL18)": (el18, 3., 1.4e6), "FrSky ACCESS (header only)": (x20r, 9., .5e6), "FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
+       "Graupner HoTT": (hott, 10., .4e6), "Walkera DEVO family": (devo, 2.4, 1.4e6), "SIYI MK15/MK32": (siyi_mk, 2.5, 1.2e6), "RadioMaster TX16S (38.4 kb/s)": (tx16s, 19.9, .2e6),
+       "FLRC remote": (flrc, 2.95, 1.6e6), "FLRC remote (325 kb/s)": (flrc_slow, 12., .5e6), "WFLY": (wfly, 3.6, .7e6), "JR DMSS": (jr, 7., 2.2e6)}
+ALL = {**NEW, "Futaba": (futaba, 3., 1.5e6), "FlySky AFHDS 3": (el18, 3., 1.4e6), "FrSky ACCESS (header only)": (x20r, 9., .5e6), "FlySky AFHDS 2A": (flysky2a, 3.85, .6e6), "FlySky AFHDS": (flysky1, 1.51, .6e6), "Hubsan": (hubsan, 10., .5e6), "Toy drone (Bayang family)": (bayang, 2., 1e6),
        "Toy drone (Syma X)": (symax, 4., .6e6), "Spektrum DSM2/DSMX": (dsmx, 11., 1.4e6), "FrSky D8": (d8, 9., .1e6), "FrSky D16": (d16, 9., .2e6), "ExpressLRS": (elrs, 4., .8e6), "ExpressLRS 50 Hz": (lambda r: elrs(r, 8, 30), 20., .8e6)}

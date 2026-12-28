@@ -1,7 +1,7 @@
 """Links that the burst finder can't see or name: ExpressLRS below the noise, its FLRC modes, and analog video.
 
-Settings come from the ExpressLRS source code and the PAL and NTSC standards. All three were tested on generated signals only,
-except the LoRa scan, which also ran on RFUAV's Jumper T14 recordings."""
+Settings come from the ExpressLRS source code and the PAL and NTSC standards. The LoRa scan also ran on real Jumper T14
+recordings (RFUAV), the FLRC marker on a Skydroid H12, T10 and SIYI FT24 (RFUAV), and analog video on one real NTSC drone signal (PySDR)."""
 import numpy as np
 from scipy import fft as sfft
 from . import rc
@@ -103,6 +103,25 @@ def flrc(x, fs, fc, bursts):
         if len(d) and (np.abs(d * 1e3 - np.round(d * 1e3)) < .035).sum() >= 3:
             out.append(b)
     return out if len({round(b["f"] / 1e6) for b in out}) >= 2 else []
+
+
+# FLRC, the fast mode of Semtech's SX1280 radio: a 1010 preamble, these 21 fixed bits, then a 32-bit sync word that belongs to one
+# transmitter. Read from a SIYI FT24 (325 kb/s) and Skydroid H12 and T10 (1300 kb/s); ExpressLRS F500 and F1000 use 650 kb/s.
+FLRC = np.array([int(c) for c in "01010101" "001000011111011100010"], np.uint8)
+FLRC_RATES = (1300e3, 650e3, 325e3)
+
+
+def flrc_exact(x, fs, f, bw, us):
+    """one burst with the fixed FLRC bits -> {"rate", "id"} or None"""
+    for r in FLRC_RATES:
+        if us < 110 * 1e6 / r or not .3 * r < bw < 2.4 * r + 3e5:
+            continue
+        d = rc.demod(extract(x, fs, f, min(1.5 * r, fs * .9), 8 * r), 8, 6)
+        n = len(FLRC)
+        for b in rc.find(d[:int(1.2e-4 * 8 * r) + 100 * 8], 8, FLRC, .75, 0, both=True):
+            if len(b) >= n + 32:
+                return {"rate": r, "id": rc.pack(b[n:n + 32]).hex()}
+    return None
 
 
 LINES = {"PAL": 64e-6, "NTSC": 63.556e-6}

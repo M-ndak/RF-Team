@@ -199,12 +199,13 @@ def remote_id_example(fs=30e6, seconds=0.4):
 def flrc_stream(seconds, rng, fs=20e6, fc=2437e6, half=9e6, period=1e-3, snr_amp=1.):
     """ExpressLRS F1000: a 388 us packet every ms, on a new channel every second packet"""
     from rcsynth import gfsk
+    FLRC21 = np.array([int(c) for c in "001000011111011100010"])
     x, sync, t = np.zeros(int(seconds * fs), complex), rng.integers(0, 2, 32), .0005
     while t < seconds - 5e-4:
         ch = 2400.4e6 + 1e6 * int(rng.integers(0, 80)) - fc
         for _ in range(2):
             if abs(ch) < half - .5e6 and t < seconds - 5e-4:
-                place(x, gfsk(np.r_[np.arange(32) % 2 ^ 1, sync, rng.integers(0, 2, 188)], 650e3, 162.5e3, fs, 1.), fs, fs, t, ch + rng.uniform(-2e4, 2e4), snr_amp)
+                place(x, gfsk(np.r_[np.arange(32) % 2, FLRC21, sync, rng.integers(0, 2, 167)], 650e3, 162.5e3, fs, 1.), fs, fs, t, ch + rng.uniform(-2e4, 2e4), snr_amp)
             t += period
     return x
 

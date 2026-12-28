@@ -14,7 +14,7 @@ from .params import Params
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETTINGS = os.path.join(ROOT, "settings.json")
 CORES = max(1, min(4, (os.cpu_count() or 2) - 1))
-RULES = 7                                            # raise when the alarm rules or their defaults change
+RULES = 8                                            # raise when the alarm rules or their defaults change
 FOLDER = r"D:\Drone Datasets" if os.name == "nt" else os.path.expanduser("~")
 KEEP_BLOCKS = 600                                    # blocks kept for the display
 
